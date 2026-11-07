@@ -566,15 +566,11 @@ function dueMs(due: string | null | undefined): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** Within a group: due soonest first (undated after dated), then the most
- *  recently updated. */
+/** Within a group: newest first, by when the task was opened. Not by due
+ *  date (one stale overdue task would pin above everything new) and not by
+ *  `updatedAt` (Bosun touching an old task would reshuffle the list). */
 export function compareTasks(a: BosunTask, b: BosunTask): number {
-  const da = dueMs(a.due);
-  const db = dueMs(b.due);
-  if (da !== null && db !== null && da !== db) return da - db;
-  if (da !== null && db === null) return -1;
-  if (da === null && db !== null) return 1;
-  return isoMs(b.updatedAt) - isoMs(a.updatedAt);
+  return isoMs(b.createdAt) - isoMs(a.createdAt);
 }
 
 export interface TaskGroup {
