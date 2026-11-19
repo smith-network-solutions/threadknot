@@ -507,6 +507,16 @@ impl PeerNet {
                 });
                 ws.send(Message::Text(frame.to_string().into())).await?;
             }
+            if let Some(shared) = self.hub.shared_layout.get() {
+                let id = req_id;
+                req_id += 1;
+                let frame = json!({
+                    "id": id,
+                    "type": "mesh.layoutUpsert",
+                    "payload": { "shared": shared },
+                });
+                ws.send(Message::Text(frame.to_string().into())).await?;
+            }
             for (wid, deleted_at) in self.hub.store.workspace_tombstones() {
                 let id = req_id;
                 req_id += 1;

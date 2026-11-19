@@ -806,6 +806,8 @@ pub struct Hub {
     /// User-crafted appearance themes (Settings → Appearance). Machine-local,
     /// stored beside the other data-dir files.
     pub themes: Arc<crate::themes::ThemeStore>,
+    /// Opt-in mesh-replicated sidebar layout (`layout.shared.*`).
+    pub shared_layout: Arc<crate::shared_layout::SharedLayoutStore>,
     /// Bridge processes started on behalf of Claudex profiles.
     pub claudex_sidecars: Arc<crate::claudex::SidecarSupervisor>,
     sessions: Mutex<HashMap<String, SessionHandle>>,
@@ -851,6 +853,10 @@ impl Hub {
         let themes = Arc::new(
             crate::themes::ThemeStore::open(store.dir()).expect("open theme store"),
         );
+        let shared_layout = Arc::new(
+            crate::shared_layout::SharedLayoutStore::open(store.dir())
+                .expect("open shared layout store"),
+        );
         let library = Arc::new(
             crate::library::McpLibrary::open(store.dir()).expect("open MCP library"),
         );
@@ -873,6 +879,7 @@ impl Hub {
             people,
             library,
             themes,
+            shared_layout,
             dispatch,
             bosuns,
             inbox,

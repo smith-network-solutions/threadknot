@@ -134,6 +134,7 @@ import {
 } from "../lib/recentUse";
 import {
   useSidebarLayout,
+  useSyncLayoutEnabled,
   isNonDefaultLayout,
   SIDEBAR_WIDTH_DEFAULT,
   type ChatFolder,
@@ -4106,6 +4107,8 @@ function SidebarViewPopover({
     };
   }, [anchorRef, onClose]);
 
+  const [syncOn, setSyncOn] = useSyncLayoutEnabled();
+
   if (!pos) return null;
 
   return createPortal(
@@ -4180,6 +4183,17 @@ function SidebarViewPopover({
         onClick={() => update({ pinLocal: !layout.pinLocal })}
       >
         <span>Keep this machine on top</span>
+        <span className="sidebar-view-switch" />
+      </button>
+      <button
+        type="button"
+        role="switch"
+        aria-checked={syncOn}
+        className={`sidebar-view-row${syncOn ? " on" : ""}`}
+        title="Workspace order, chat order, chat folders and view options match on every paired machine. Width stays per device. Turn off 'Keep this machine on top' for an identical order."
+        onClick={() => setSyncOn(!syncOn)}
+      >
+        <span>Sync layout across machines</span>
         <span className="sidebar-view-switch" />
       </button>
       <button
@@ -5004,7 +5018,13 @@ export const Sidebar = memo(function Sidebar({
   const notifyPrefs = useSyncExternalStore(subscribeNotifyPrefs, getNotifyPrefs);
   // Presentation prefs (view mode, big names, pin-local, width). Instantiated
   // here and threaded down; the width also drives the --sidebar-w CSS var.
-  const { layout, update: updateLayout, setWidthLive } = useSidebarLayout();
+  const {
+    layout,
+    update: updateLayout,
+    setWidthLive,
+    syncChoice,
+    resolveSyncChoice,
+  } = useSidebarLayout();
   const [filterOpen, setFilterOpen] = useState(false);
   // The conversation search laid over this sidebar: null when closed, else
   // its session (see SearchSession).
@@ -6675,6 +6695,43 @@ export const Sidebar = memo(function Sidebar({
       </button>
       {showSettings && (
         <SettingsScreen onClose={() => setShowSettings(false)} />
+      )}
+      {syncChoice && (
+        <div className="modal-backdrop" onClick={() => resolveSyncChoice("adopt")}>
+          <div
+            className="modal chat-folder-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sync-layout-title"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal-head">
+              <span id="sync-layout-title">Sync layout across machines</span>
+            </div>
+            <p className="settings-hint">
+              A shared layout already exists on your paired machines. Use it
+              here, or make this machine's layout the shared one. Machines that
+              keep their own workspaces on top still show a different order;
+              turn off "Keep this machine on top" for an identical one.
+            </p>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="settings-toggle"
+                onClick={() => resolveSyncChoice("upload")}
+              >
+                Use this machine's layout everywhere
+              </button>
+              <button
+                type="button"
+                className="settings-toggle on"
+                onClick={() => resolveSyncChoice("adopt")}
+              >
+                Use the shared layout
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {menu && (

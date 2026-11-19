@@ -12,6 +12,7 @@ import type {
   Wake,
   ArchiveHeader,
   CustomTheme,
+  SharedLayout,
   DiscoveredPeer,
   HelloData,
   HermesAgentInfo,
@@ -1511,6 +1512,10 @@ export interface ThreadknotActions {
     sidecar: import("../lib/protocol").ClaudexSidecarState;
     baseUrl: string;
   }>;
+  /** The shared sidebar layout record, or null when none exists yet. */
+  getSharedLayout: () => Promise<SharedLayout | null>;
+  /** Upload the synced subset of the sidebar layout (server stamps it). */
+  setSharedLayout: (layout: Record<string, unknown>) => Promise<SharedLayout>;
   /** Reload the machine's custom themes into `state.customThemes`. */
   listThemes: () => Promise<CustomTheme[]>;
   /** Upsert a theme; the server stamps its timestamps and returns it. */

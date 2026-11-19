@@ -54,6 +54,7 @@ pub mod search_index;
 #[cfg(test)]
 mod search_index_tests;
 pub mod term;
+pub mod shared_layout;
 pub mod themes;
 pub mod update;
 pub mod usage;

@@ -2575,6 +2575,23 @@ async fn replicate_workspace(state: &ServerState, ws: &Workspace) {
     }
 }
 
+/// Push the shared sidebar layout to every paired machine (best-effort; an
+/// offline peer reconciles at its next connect via the resync push).
+async fn replicate_shared_layout(state: &ServerState, shared: &crate::shared_layout::SharedLayout) {
+    for peer in state.peernet.registry.list() {
+        if peer.machine_id == state.device.machine_id {
+            continue;
+        }
+        if let Err(e) = state
+            .peernet
+            .request(&peer.machine_id, "mesh.layoutUpsert", json!({ "shared": shared }), None)
+            .await
+        {
+            tracing::debug!("layout replicate to {} deferred: {e:#}", peer.machine_id);
+        }
+    }
+}
+
 /// Tell every paired machine a workspace is gone (best-effort; offline peers
 /// reconcile via the tombstones pushed at resync).
 async fn replicate_workspace_delete(state: &ServerState, id: &str, deleted_at: &str) {
@@ -3540,6 +3557,18 @@ pub async fn handle_request(
             }
             Ok(json!({}))
         }
+        "mesh.layoutUpsert" => {
+            anyhow::ensure!(principal.is_peer(), "mesh calls are peer-only");
+            let shared: crate::shared_layout::SharedLayout = serde_json::from_value(
+                p.get("shared")
+                    .cloned()
+                    .ok_or_else(|| anyhow::anyhow!("missing shared"))?,
+            )?;
+            if hub.shared_layout.upsert_replica(shared)? {
+                hub.broadcast_state("sharedLayout", None);
+            }
+            Ok(json!({}))
+        }
         "mesh.workspaceDelete" => {
             anyhow::ensure!(principal.is_peer(), "mesh calls are peer-only");
             let id = field(&p, "id")?;
@@ -3642,6 +3671,23 @@ pub async fn handle_request(
         // image (also a data URL) they are NOT gated on the master principal —
         // a paired phone can craft one too. Changes broadcast a `themes`
         // state-changed frame; every client answers with a fresh `theme.list`.
+        // Opt-in sidebar layout shared across paired machines (LWW record,
+        // replicated like a workspace). Writing is desktop-only.
+        "layout.shared.get" => Ok(json!({ "shared": hub.shared_layout.get() })),
+        "layout.shared.set" => {
+            anyhow::ensure!(
+                principal.is_owner(),
+                "sharing the sidebar layout requires the desktop app"
+            );
+            let layout = p
+                .get("layout")
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("missing field: layout"))?;
+            let shared = hub.shared_layout.set(layout, &state.device.machine_id)?;
+            hub.broadcast_state("sharedLayout", None);
+            replicate_shared_layout(state, &shared).await;
+            Ok(json!({ "shared": shared }))
+        }
         "theme.list" => Ok(json!({ "themes": hub.themes.list() })),
         "theme.save" => {
             let theme: CustomTheme = serde_json::from_value(

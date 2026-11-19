@@ -85,6 +85,7 @@ import {
   type TermPrefs,
 } from "../lib/appearance";
 import { AppearanceStudio, ThemeSync } from "./ThemeStudio";
+import { useSyncLayoutEnabled } from "../lib/sidebarLayout";
 import { SkinsSettings } from "./SkinsSettings";
 import { FontPicker } from "./FontPicker";
 import {
@@ -248,6 +249,7 @@ function RecentFirstSettings() {
 
 function SidebarSettings() {
   const [s, setS] = useState(getSidebarPrefs);
+  const [syncOn, setSyncOn] = useSyncLayoutEnabled();
   function update(next: SidebarPrefs) {
     setS(next);
     setSidebarPrefs(next);
@@ -275,6 +277,25 @@ function SidebarSettings() {
             </button>
           ))}
         </span>
+      </div>
+      <div className="settings-row">
+        <span className="settings-value">
+          sync layout across machines
+          <span className="settings-hint">
+            Workspace order, chat order, chat folders and view options match on
+            every paired machine. Width stays per device. "Keep this machine on
+            top" still floats each machine's own workspaces first; turn it off
+            for an identical order.
+          </span>
+        </span>
+        <button
+          type="button"
+          className={`settings-toggle ${syncOn ? "on" : ""}`}
+          aria-pressed={syncOn}
+          onClick={() => setSyncOn(!syncOn)}
+        >
+          {syncOn ? "on" : "off"}
+        </button>
       </div>
       {s.projectLayout === "rail" && (
         <Stepper

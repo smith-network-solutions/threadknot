@@ -2197,6 +2197,16 @@ export interface RequestMap {
     payload: { profileId: string };
     data: { sidecar: ClaudexSidecarState };
   };
+  /** Opt-in sidebar layout shared across paired machines. `layout` is the
+   *  synced subset of the client's SidebarLayout (an opaque JSON object, at
+   *  most 512 KB). `set` is desktop-only; the server stamps `updatedAt` /
+   *  `updatedBy`, broadcasts `state.changed { scope: "sharedLayout" }` and
+   *  replicates to every peer (LWW by `updatedAt`, tie-break `updatedBy`). */
+  "layout.shared.get": { payload: Record<string, never>; data: { shared: SharedLayout | null } };
+  "layout.shared.set": {
+    payload: { layout: Record<string, unknown> };
+    data: { shared: SharedLayout };
+  };
   /** User-crafted appearance themes (machine-local). Changes broadcast
    *  `state.changed { scope: "themes" }`; clients answer with a fresh list. */
   "theme.list": { payload: Record<string, never>; data: { themes: CustomTheme[] } };
@@ -2757,6 +2767,7 @@ export interface StateChangedFrame {
     | "archives"
     | "identity"
     | "themes"
+    | "sharedLayout"
     | "updates"
     | "inbox"
     | "connector";
@@ -2849,3 +2860,10 @@ export type ServerFrame =
   | HermesStatusesFrame
   | VoiceFrame
   | DictationLiveMessage;
+
+/** The mesh-replicated sidebar layout record (`layout.shared.*`). */
+export interface SharedLayout {
+  layout: Record<string, unknown>;
+  updatedAt: string;
+  updatedBy: string;
+}

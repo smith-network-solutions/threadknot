@@ -96,6 +96,7 @@ import { TASK_REVIEW_ID, TASK_TODAY_ID, displayTitle, stripTitleMarks, touchBosu
 import { AvatarCropHost } from "./components/AvatarCropModal";
 import { PullToRefresh } from "./components/PullToRefresh";
 import { PairBrowser } from "./components/PairBrowser";
+import { SHARED_LAYOUT_EVENT } from "./lib/sidebarLayout";
 
 function makeActions(
   client: ThreadknotClient,
@@ -955,6 +956,14 @@ function makeActions(
     },
 
     listThemes,
+
+    async getSharedLayout() {
+      return (await client.request("layout.shared.get", {})).shared;
+    },
+
+    async setSharedLayout(layout) {
+      return (await client.request("layout.shared.set", { layout })).shared;
+    },
 
     async saveTheme(theme) {
       const saved = await client.request("theme.save", { theme });
@@ -2574,6 +2583,10 @@ export default function App() {
       else if (frame.scope === "inbox") {
         if (frame.origin) return;
         void actionsRef.current.refreshInbox().catch(() => undefined);
+      }
+      else if (frame.scope === "sharedLayout") {
+        if (frame.origin) return;
+        window.dispatchEvent(new Event(SHARED_LAYOUT_EVENT));
       }
       else if (frame.scope === "themes")
         void actionsRef.current.listThemes().catch(() => undefined);
