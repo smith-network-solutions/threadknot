@@ -53,11 +53,22 @@ fn wins(incoming: &SharedLayout, current: &SharedLayout) -> bool {
 impl SharedLayoutStore {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join("shared-layout.json");
+        // A damaged file must never stop the app from starting: drop it and
+        // let the next write (or a peer's resync) replace it.
         let record = if path.exists() {
-            let rec: SharedLayout = serde_json::from_str(&std::fs::read_to_string(&path)?)
-                .context("parse shared-layout.json")?;
-            validate(&rec.layout)?;
-            Some(rec)
+            let loaded = std::fs::read_to_string(&path)
+                .context("read shared-layout.json")
+                .and_then(|s| {
+                    serde_json::from_str::<SharedLayout>(&s).context("parse shared-layout.json")
+                })
+                .and_then(|rec| validate(&rec.layout).map(|_| rec));
+            match loaded {
+                Ok(rec) => Some(rec),
+                Err(e) => {
+                    tracing::warn!("ignoring unreadable shared-layout.json: {e:#}");
+                    None
+                }
+            }
         } else {
             None
         };
