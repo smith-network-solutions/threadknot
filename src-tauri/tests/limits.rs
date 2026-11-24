@@ -585,3 +585,55 @@ async fn paged_replay_negotiates_gzip_and_preserves_legacy_text() {
     assert_eq!(detail["data"]["detail"], "→".repeat(10_000));
     legacy.close(None).await.unwrap();
 }
+
+/// A media element seeks with range requests, and WebKit will not start playing
+/// without them, so a project file and an attachment must both answer.
+#[tokio::test]
+async fn files_and_attachments_answer_range_requests_with_a_media_type() {
+    let h = harness();
+    std::fs::write(std::path::Path::new(&h.project.path).join("clip.MOV"), b"0123456789").unwrap();
+    let song = h.state.hub.store
+        .write_attachment(&h.thread.id, "song.mp3", "audio/mpeg", b"0123456789").unwrap();
+    let client = reqwest::Client::new();
+    for (url, mime) in [
+        (format!("http://{}/file?token={}&project={}&path=clip.MOV", h.authority, h.master_token, h.project.id), "video/quicktime"),
+        (format!("http://{}/attachment?token={}&thread={}&id={}", h.authority, h.master_token, h.thread.id, song.id), "audio/mpeg"),
+    ] {
+        let part = client.get(&url).header("Range", "bytes=2-4").send().await.unwrap();
+        assert_eq!(part.status(), 206, "{url}");
+        assert_eq!(part.headers()["content-range"], "bytes 2-4/10");
+        assert_eq!(part.headers()["content-type"], mime);
+        assert_eq!(part.text().await.unwrap(), "234");
+        let whole = client.get(&url).send().await.unwrap();
+        assert_eq!(whole.status(), 200);
+        assert_eq!(whole.headers()["accept-ranges"], "bytes");
+        assert_eq!(whole.text().await.unwrap(), "0123456789");
+    }
+}
+
+/// A clip too big for one WebSocket frame arrives over HTTP and is claimed once.
+#[tokio::test]
+async fn a_staged_upload_becomes_an_attachment_exactly_once() {
+    let h = harness();
+    let client = reqwest::Client::new();
+    let url = format!("http://{}/attachment-upload?mime=video/quicktime", h.authority);
+    // Past axum's 2 MiB default body limit, which must not apply here.
+    let body = vec![9u8; 5 << 20];
+    let denied = client.post(&url).body(body.clone()).send().await.unwrap();
+    assert_eq!(denied.status(), 401, "no credential, no upload");
+
+    let resp = client.post(format!("{url}&token={}", h.master_token)).body(body.clone()).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    let json: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(json["sizeBytes"], body.len());
+    let id = json["uploadId"].as_str().unwrap();
+    let store = &h.state.hub.store;
+    assert!(store.has_staged_upload(id));
+    assert!(!store.has_staged_upload("../secrets"));
+
+    let meta = store.adopt_staged_upload(&h.thread.id, id, "clip.mov", "video/quicktime").unwrap();
+    assert_eq!(meta.size_bytes, body.len() as u64);
+    let path = store.attachment_path(&h.thread.id, &meta.id).unwrap();
+    assert_eq!(path.extension().unwrap(), "mov");
+    assert!(store.adopt_staged_upload(&h.thread.id, id, "clip.mov", "video/quicktime").is_err());
+}

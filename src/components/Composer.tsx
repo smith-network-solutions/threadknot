@@ -60,8 +60,9 @@ import {
 } from "../lib/liveDictation";
 import { markJustSent } from "../lib/justSent";
 import { formatReply, replyPreview, type ReplyTarget } from "../lib/reply";
-import { isImageAttachment, normalizedAttachmentMime } from "../lib/attachments";
-import { attachmentUrl } from "../lib/discovery";
+import { isImageAttachment, mediaKind, normalizedAttachmentMime } from "../lib/attachments";
+import { attachmentUrl, uploadAttachment } from "../lib/discovery";
+import { AudioPlayer, VideoPlayer } from "./MediaPlayer";
 import { ContextMeter, isRenderableUsage } from "./ContextMeter";
 import { hermesPresence } from "./HermesPresence";
 import { hermesDormant, hermesGatewayId } from "../lib/hermesBinding";
@@ -72,6 +73,11 @@ import { getSidebarView, subscribeSidebarView } from "../lib/sidebarView";
 const MAX_ATTACHMENTS = 8;
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 const MAX_ATTACHMENT_LABEL = `${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB`;
+// Past the per-file limit a file is uploaded ahead of the turn instead of riding
+// inside it, up to the server's MAX_STAGED_UPLOAD_BYTES. Recordings go that way
+// from much smaller, so two of them don't fill the frame between them.
+const MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+const MEDIA_UPLOAD_OVER_BYTES = 8 * 1024 * 1024;
 // A turn is one WebSocket frame, and the server refuses a frame larger than
 // MAX_WS_MESSAGE_BYTES (src-tauri/src/limits.rs, 48 MiB) by closing the socket.
 // Base64 costs 4/3 of the file bytes, so the total is the ceiling that actually
@@ -134,7 +140,29 @@ interface DraftAttachment {
   localId: string;
   name: string;
   mimeType: string;
-  data: string; // base64, no data: prefix
+  data: string; // base64, no data: prefix; empty once uploaded instead
+  uploadId?: string;
+  /** Set while the bytes are still on their way to the server (0..1). */
+  progress?: number;
+  /** Audio/video only: plays the picked file before it is sent. */
+  previewUrl?: string;
+}
+
+/** Uploads in flight, by draft attachment, so removing the chip cancels one. */
+const uploadAborts = new Map<string, AbortController>();
+
+function releaseDraft(attachment: DraftAttachment): void {
+  uploadAborts.get(attachment.localId)?.abort();
+  if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+}
+
+function outgoingAttachments(attachments: DraftAttachment[]): OutgoingAttachment[] {
+  return attachments.map((a) => ({
+    name: a.name,
+    mimeType: a.mimeType,
+    data: a.data,
+    ...(a.uploadId ? { uploadId: a.uploadId } : {}),
+  }));
 }
 
 interface NativeClipboardImage {
@@ -163,6 +191,7 @@ function fileToAttachment(file: File): Promise<DraftAttachment | { error: string
         name: file.name || `pasted-image.${mimeType.split("/")[1] ?? "png"}`,
         mimeType,
         data: comma >= 0 ? result.slice(comma + 1) : result,
+        previewUrl: mediaKind(file.name, mimeType) ? URL.createObjectURL(file) : undefined,
       });
     };
     reader.onerror = () => resolve({ error: `Couldn't read '${label}'.` });
@@ -1131,14 +1160,16 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
   // live turn and starts as an ordinary turn after the thread settles.
   const acceptsRunningInput =
     agent === "claude" || agent === "claudex" || agent === "codex" || agent === "kimi";
+  const uploading = attachments.some((a) => a.progress !== undefined);
   const canSend =
-    (text.trim().length > 0 || attachments.length > 0) && state.conn === "online";
+    (text.trim().length > 0 || attachments.length > 0) && !uploading && state.conn === "online";
   // While a turn is live, the same primary control changes from Stop to Queue
   // as soon as there is a follow-up to store, including attachments.
   const canQueue =
     running &&
     !!thread &&
     (text.trim().length > 0 || attachments.length > 0) &&
+    !uploading &&
     state.conn === "online";
   // Typing while the agent works should reach the agent while it is still
   // working — that is the whole point. Claude and Codex inject the note into
@@ -1231,7 +1262,9 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
       setAttachError(`You can attach at most ${MAX_ATTACHMENTS} files.`);
       return;
     }
-    const results = await Promise.all(files.slice(0, room).map(fileToAttachment));
+    const picked = files.slice(0, room);
+    const toUpload = picked.filter(needsUpload);
+    const results = await Promise.all(picked.filter((f) => !needsUpload(f)).map(fileToAttachment));
     const added: DraftAttachment[] = [];
     for (const r of results) {
       if ("error" in r) setAttachError(r.error);
@@ -1240,15 +1273,78 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
     if (files.length > room) {
       setAttachError(`You can attach at most ${MAX_ATTACHMENTS} files.`);
     }
+    for (const file of toUpload) {
+      const draftFile = startUpload(file);
+      if (draftFile) added.push(draftFile);
+    }
     if (added.length === 0) return;
-    const next = [...attachments, ...added];
+    const next = [...(attachDrafts.get(key) ?? []), ...added];
     if (attachmentWireBytes(next) > MAX_ATTACHMENT_TOTAL_BASE64) {
+      added.forEach(releaseDraft);
       setAttachError(
         `That's too much to send in one message — attachments have to total under ${MAX_ATTACHMENT_TOTAL_LABEL}.`,
       );
       return;
     }
     updateAttachments(next);
+  }
+
+  /** A thread on another machine has nowhere here to upload to: its bytes have
+   *  to ride in the message, so its files keep the ordinary limit. */
+  const uploadsHere =
+    !!state.http && !remoteMachineId(state, thread?.machineId ?? draft?.machineId);
+
+  function needsUpload(file: File): boolean {
+    if (!uploadsHere || file.size > MAX_UPLOAD_BYTES) return false;
+    if (file.size > MAX_ATTACHMENT_BYTES) return true;
+    return file.size > MEDIA_UPLOAD_OVER_BYTES && mediaKind(file.name, file.type) !== null;
+  }
+
+  /** Begin sending a big file now and hand back its chip. The draft is edited
+   *  through `attachDrafts`, not this render's state: the upload outlives both
+   *  the render and, if the user switches chats, the draft being on screen. */
+  function startUpload(file: File): DraftAttachment | null {
+    if (!state.http) return null;
+    const mimeType = normalizedAttachmentMime(file.name, file.type);
+    const localId = `a${++attachSeq}`;
+    const draftKey = key;
+    const edit = (change: (a: DraftAttachment) => DraftAttachment | null) => {
+      const current = attachDrafts.get(draftKey);
+      if (!current?.some((a) => a.localId === localId)) return;
+      const next = current.flatMap((a) => (a.localId === localId ? change(a) ?? [] : a));
+      if (next.length > 0) attachDrafts.set(draftKey, next);
+      else attachDrafts.delete(draftKey);
+      if (keyRef.current === draftKey) setAttachments(next);
+    };
+    const abort = new AbortController();
+    uploadAborts.set(localId, abort);
+    void uploadAttachment(
+      state.http,
+      file,
+      mimeType,
+      (progress) => edit((a) => ({ ...a, progress })),
+      abort.signal,
+    )
+      .then((uploadId) => edit((a) => ({ ...a, uploadId, progress: undefined })))
+      .catch((error: unknown) => {
+        edit((a) => {
+          if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+          return null;
+        });
+        if ((error as DOMException)?.name === "AbortError") return;
+        if (keyRef.current === draftKey) {
+          setAttachError(`Couldn't attach '${file.name}': ${(error as Error).message}.`);
+        }
+      })
+      .finally(() => uploadAborts.delete(localId));
+    return {
+      localId,
+      name: file.name || "file",
+      mimeType,
+      data: "",
+      progress: 0,
+      previewUrl: mediaKind(file.name, mimeType) ? URL.createObjectURL(file) : undefined,
+    };
   }
 
   async function pasteFromClipboard(data: DataTransfer): Promise<boolean> {
@@ -1313,6 +1409,8 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
   }
 
   function removeAttachment(localId: string) {
+    const gone = attachments.find((a) => a.localId === localId);
+    if (gone) releaseDraft(gone);
     updateAttachments(attachments.filter((a) => a.localId !== localId));
   }
 
@@ -1387,18 +1485,15 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
     if (!thread || !canQueue) return;
     const note = stripBtw(text.trim());
     const outgoingNote = replyTo ? formatReply(replyTo, note) : note;
-    const outgoingAttachments: OutgoingAttachment[] = attachments.map((a) => ({
-      name: a.name,
-      mimeType: a.mimeType,
-      data: a.data,
-    }));
-    if (!outgoingNote && outgoingAttachments.length === 0) return;
+    const queued = outgoingAttachments(attachments);
+    if (!outgoingNote && queued.length === 0) return;
     dispatch({
       type: "queueMessage",
       threadId: thread.id,
       text: outgoingNote,
-      attachments: outgoingAttachments,
+      attachments: queued,
     });
+    attachments.forEach(releaseDraft);
     updateText("");
     updateAttachments([]);
     setAttachError(null);
@@ -1411,6 +1506,10 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
     if (recordingRef.current) {
       setSubmitAfterMic(true);
       await stopDictating();
+      return;
+    }
+    if (uploading) {
+      setAttachError("Still uploading. Send it when the file is ready.");
       return;
     }
     if (running && thread) {
@@ -1450,11 +1549,7 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
     if (thread && handBackGateway && !(await actions.handToHermes(thread.id))) {
       return;
     }
-    const outgoing: OutgoingAttachment[] = attachments.map((a) => ({
-      name: a.name,
-      mimeType: a.mimeType,
-      data: a.data,
-    }));
+    const outgoing = outgoingAttachments(attachments);
     const keptAttachments = attachments;
     const outgoingBody = replyTo ? formatReply(replyTo, body) : body;
     updateText("");
@@ -1463,6 +1558,7 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
     markJustSent();
     try {
       await actions.send(outgoingBody, outgoing);
+      keptAttachments.forEach(releaseDraft);
       onClearReply();
     } catch {
       updateText(body); // restore so nothing is lost
@@ -1795,10 +1891,30 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
           <div className="composer-attachments">
             {attachments.map((a) => (
               <div
-                className={isImageAttachment(a.name, a.mimeType) ? "attach-chip" : "attach-chip attach-chip-file"}
+                className={
+                  a.previewUrl
+                    ? `attach-chip attach-chip-${mediaKind(a.name, a.mimeType)}`
+                    : isImageAttachment(a.name, a.mimeType)
+                      ? "attach-chip"
+                      : "attach-chip attach-chip-file"
+                }
                 key={a.localId}
               >
-                {isImageAttachment(a.name, a.mimeType) ? (
+                {a.progress !== undefined && (
+                  <span className="attach-progress" role="status">
+                    Uploading {Math.floor(a.progress * 100)}%
+                  </span>
+                )}
+                {a.previewUrl ? (
+                  mediaKind(a.name, a.mimeType) === "video" ? (
+                    <>
+                      <VideoPlayer url={a.previewUrl} name={a.name} />
+                      <span className="attach-chip-name" title={a.name}>{a.name}</span>
+                    </>
+                  ) : (
+                    <AudioPlayer url={a.previewUrl} name={a.name} compact />
+                  )
+                ) : isImageAttachment(a.name, a.mimeType) ? (
                   <>
                     <span className="attach-image-frame">
                       <img src={attachmentDataUrl(a)} alt={a.name} />
@@ -1860,7 +1976,9 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
           )}
           {replyTo && (
             <div className="reply-context" role="status">
-              {replyTo.attachments && replyTo.attachments.length > 0 && state.http && thread && (
+              {replyTo.attachments && replyTo.attachments.length > 0 &&
+                isImageAttachment(replyTo.attachments[0].name, replyTo.attachments[0].mimeType) &&
+                state.http && thread && (
                 <span className="reply-context-image" aria-hidden="true">
                   <img
                     src={attachmentUrl(state.http, thread.id, replyTo.attachments[0].id, {
@@ -1873,7 +1991,7 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
               <div className="reply-context-copy">
                 <span className="reply-context-label">Replying to {replyTo.author}</span>
                 <span className="reply-context-text">
-                  {replyPreview(replyTo.text) || (replyTo.attachments?.length ? "Image attachment" : "Empty message")}
+                  {replyPreview(replyTo.text) || (replyTo.attachments?.length ? "Attachment" : "Empty message")}
                 </span>
               </div>
               <button

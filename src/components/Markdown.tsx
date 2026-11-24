@@ -25,7 +25,7 @@ function textOf(node: ReactNode): string {
   return "";
 }
 
-const FILE_EXTENSION = /(?:^|\/)[\w.-]+\.(?:tsx?|jsx?|css|scss|less|json|md|rs|py|go|java|kt|swift|html?|vue|svelte|sql|ya?ml|toml|sh|bash)\b/i;
+const FILE_EXTENSION = /(?:^|\/)[\w.-]+\.(?:tsx?|jsx?|css|scss|less|json|md|rs|py|go|java|kt|swift|html?|vue|svelte|sql|ya?ml|toml|sh|bash|mp3|wav|m4a|aac|flac|ogg|mp4|m4v|mov|webm)\b/i;
 
 function filePathFromLink(href: string | undefined, label: string): string | null {
   const labelMatch = label.trim().match(FILE_EXTENSION);

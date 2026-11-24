@@ -1627,6 +1627,75 @@ impl Store {
         })
     }
 
+    fn staged_uploads_dir(&self) -> PathBuf {
+        self.dir.join("uploads")
+    }
+
+    /// Reserve a path for a big attachment uploaded ahead of its turn. Uploads
+    /// nobody ever sent are swept here, on the way in, once they are two days old.
+    pub fn new_staged_upload(&self, mime_type: &str) -> Result<(String, PathBuf)> {
+        let dir = self.staged_uploads_dir();
+        std::fs::create_dir_all(&dir).context("create uploads dir")?;
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let stale = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .is_some_and(|age| age > std::time::Duration::from_secs(48 * 3600));
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = dir.join(format!("{id}.{}", ext_for_mime(mime_type)));
+        Ok((id, path))
+    }
+
+    /// Where a finished staged upload sits. `.part` files are still arriving.
+    fn staged_upload_path(&self, id: &str) -> Option<PathBuf> {
+        if !is_safe_id(id) {
+            return None;
+        }
+        std::fs::read_dir(self.staged_uploads_dir())
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_stem().and_then(|s| s.to_str()) == Some(id)
+                    && p.extension().and_then(|e| e.to_str()) != Some("part")
+            })
+    }
+
+    pub fn has_staged_upload(&self, id: &str) -> bool {
+        self.staged_upload_path(id).is_some()
+    }
+
+    /// Move a staged upload into the thread's attachments: the by-path twin of
+    /// [`Self::write_attachment`].
+    pub fn adopt_staged_upload(
+        &self,
+        thread_id: &str,
+        upload_id: &str,
+        name: &str,
+        mime_type: &str,
+    ) -> Result<AttachmentMeta> {
+        let staged = self
+            .staged_upload_path(upload_id)
+            .ok_or_else(|| anyhow::anyhow!("'{name}' is no longer uploaded, attach it again"))?;
+        let dir = self.thread_attachments_dir(thread_id);
+        std::fs::create_dir_all(&dir).context("create attachments dir")?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let dest = dir.join(format!("{id}.{}", ext_for_mime(mime_type)));
+        std::fs::rename(&staged, &dest).context("move staged upload")?;
+        Ok(AttachmentMeta {
+            id,
+            name: name.to_string(),
+            mime_type: mime_type.to_string(),
+            size_bytes: std::fs::metadata(&dest)?.len(),
+        })
+    }
+
     /// Resolve a stored attachment file, guarding against path traversal.
     pub fn attachment_path(&self, thread_id: &str, id: &str) -> Option<PathBuf> {
         if !is_safe_id(id) {
@@ -1826,6 +1895,16 @@ pub fn ext_for_mime(mime: &str) -> &'static str {
         "text/plain" => "txt",
         "text/csv" => "csv",
         "application/zip" => "zip",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => "wav",
+        "audio/mp4" | "audio/x-m4a" => "m4a",
+        "audio/aac" => "aac",
+        "audio/ogg" => "ogg",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "video/mp4" | "video/x-m4v" => "mp4",
+        "video/quicktime" => "mov",
+        "video/webm" => "webm",
+        "video/ogg" => "ogv",
         _ => "bin",
     }
 }

@@ -190,22 +190,82 @@ pub async fn file_handler(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "download".into());
 
+    let disposition = (params.get("download").map(String::as_str) == Some("1"))
+        .then(|| content_disposition(&filename));
+    serve_bytes(file, total, mime, disposition, &headers, &params)
+}
+
+/// The one response every byte endpoint gives: streamed, length declared, and
+/// answering range requests.
+///
+/// Ranges are what make audio and video usable. Without them a media element
+/// cannot seek, and WebKit (the Mac app, every iPhone) refuses to start at all.
+pub(crate) fn serve_bytes(
+    file: std::fs::File,
+    total: u64,
+    mime: HeaderValue,
+    disposition: Option<String>,
+    headers: &axum::http::HeaderMap,
+    params: &HashMap<String, String>,
+) -> Response {
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        // Query form, for older peers that forward the query string but not
+        // request headers through the byte proxy.
+        .or_else(|| params.get("range").cloned())
+        .and_then(|raw| parse_byte_range(&raw, total));
+
     let mut resp = Response::builder()
-        .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, mime)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        // Set explicitly because a streamed body has no length of its own, and
-        // without it a download shows no progress and no total size.
-        .header(header::CONTENT_LENGTH, total);
-
-    if params.get("download").map(String::as_str) == Some("1") {
-        resp = resp.header(header::CONTENT_DISPOSITION, content_disposition(&filename));
+        .header(header::ACCEPT_RANGES, "bytes");
+    if let Some(disposition) = disposition {
+        resp = resp.header(header::CONTENT_DISPOSITION, disposition);
     }
-
-    match resp.body(stream_range(file, 0, total)) {
+    let (status, start, len) = match range {
+        Some((start, end)) => {
+            resp = resp.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+            (StatusCode::PARTIAL_CONTENT, start, end - start + 1)
+        }
+        None => (StatusCode::OK, 0, total),
+    };
+    // Set explicitly because a streamed body has no length of its own, and
+    // without it a download shows no progress and no total size.
+    resp = resp.header(header::CONTENT_LENGTH, len);
+    match resp.status(status).body(stream_range(file, start, len)) {
         Ok(r) => r,
         Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "response error").into_response(),
     }
+}
+
+/// Parse a single-range `bytes=start-end` value against a known total length.
+/// Multi-range requests are not supported; returning `None` makes the caller
+/// serve the whole body, which is a legal response to any range request.
+fn parse_byte_range(raw: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = raw.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    let (start, end) = match (start_s.trim(), end_s.trim()) {
+        // "bytes=-N" — the trailing N bytes.
+        ("", last) => {
+            let n: u64 = last.parse().ok()?;
+            (total.saturating_sub(n.min(total)), total - 1)
+        }
+        // "bytes=N-" — from N to the end.
+        (first, "") => (first.parse().ok()?, total - 1),
+        (first, last) => (first.parse().ok()?, last.parse::<u64>().ok()?.min(total - 1)),
+    };
+    if start > end || start >= total {
+        return None;
+    }
+    Some((start, end))
 }
 
 /// A file (or a byte range of one) as a response body that never holds more than
@@ -331,6 +391,13 @@ fn mime_for_ext(ext: &str) -> HeaderValue {
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         "ogv" => "video/ogg",
+        // audio: same reason as video, an <audio> element needs a real type.
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
         // documents
         "pdf" => "application/pdf",
         // fonts

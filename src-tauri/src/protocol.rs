@@ -213,7 +213,12 @@ pub struct AttachmentMeta {
 pub struct IncomingAttachment {
     pub name: String,
     pub mime_type: String,
+    #[serde(default)]
     pub data: String,
+    /// Names a file already staged by `POST /attachment-upload`, in place of
+    /// `data`, for anything too big for one WebSocket frame.
+    #[serde(default)]
+    pub upload_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

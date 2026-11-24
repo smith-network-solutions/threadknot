@@ -268,6 +268,42 @@ export function attachmentUrl(
   return `${http.base}/attachment?${q.toString()}`;
 }
 
+/** Stage a file too big for one `turn.start` frame. XHR rather than fetch,
+ *  because only XHR reports how much has been sent. */
+export function uploadAttachment(
+  http: { base: string; token: string },
+  file: File,
+  mimeType: string,
+  onProgress: (fraction: number) => void,
+  signal: AbortSignal,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const q = new URLSearchParams({ mime: mimeType, ...credential(http) });
+    xhr.open("POST", `${http.base}/attachment-upload?${q.toString()}`);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+    };
+    xhr.onload = () => {
+      if (xhr.status === 200) {
+        try {
+          resolve((JSON.parse(xhr.responseText) as { uploadId: string }).uploadId);
+          return;
+        } catch {
+          /* fall through to the refusal below */
+        }
+      }
+      // Absent on the hosted relay and on older servers.
+      const absent = xhr.status === 404 || xhr.status === 405;
+      reject(new Error(absent ? "big files can't be attached over this connection" : xhr.responseText || `error ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error("the connection dropped"));
+    xhr.onabort = () => reject(new DOMException("cancelled", "AbortError"));
+    signal.addEventListener("abort", () => xhr.abort());
+    xhr.send(file);
+  });
+}
+
 /** Build a token-gated URL for raw project-file bytes (images, PDF, download). */
 export function fileUrl(
   http: { base: string; token: string },

@@ -6276,25 +6276,135 @@ span.title-agent-mark { width: 16px; height: 16px; }
 }
 .artifact-preview-video-wrap { position: relative; background: #050609; }
 .artifact-preview-video { max-height: 380px; aspect-ratio: 16 / 9; object-fit: contain; }
-.artifact-video-hint {
-  position: absolute;
-  left: 10px;
-  top: 10px;
-  display: inline-flex;
+.artifact-preview-audio { width: 100%; padding: 22px; display: grid; place-items: center; }
+.artifact-preview-audio.mode-full { height: 100%; }
+.artifact-preview-audio .media-audio { border-color: transparent; background: transparent; }
+.artifact-kind-audio .artifact-inline-preview { min-height: 0; }
+
+/* Audio and video players: one obvious play button. Shared by the composer,
+   sent messages, artifact cards and the Files tab. */
+.media-audio {
+  width: min(100%, 460px);
+  display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 7px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  border-radius: 999px;
-  color: rgba(255, 255, 255, 0.82);
-  background: rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(8px);
+  gap: 12px;
+  padding: 10px 14px 10px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 16px;
+  background: var(--panel-2);
+}
+.media-play {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #14100a;
+  background: var(--brass);
+  cursor: pointer;
+}
+.media-play:hover { background: var(--brass-hi); }
+.media-play:focus-visible,
+.media-video-start:focus-visible { outline: 2px solid var(--brass-hi); outline-offset: 2px; }
+.media-audio-body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.media-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.media-seek {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--faint);
   font-family: var(--font-mono);
-  font-size: 9px;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.media-seek input { flex: 1; min-width: 0; height: 16px; margin: 0; accent-color: var(--brass); }
+.media-failed { color: var(--amber); font-size: 11px; line-height: 1.35; }
+.media-audio.compact { width: 100%; gap: 8px; padding: 0; border: 0; background: transparent; }
+.media-audio.compact .media-play { width: 26px; height: 26px; }
+.media-audio.compact .media-name { font-family: var(--font-mono); font-size: 11px; }
+
+.media-video-start {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+}
+.media-video-start span {
+  width: 68px;
+  height: 68px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #14100a;
+  background: var(--brass);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+}
+.media-video-start:hover span { background: var(--brass-hi); }
+.media-video-note {
+  position: absolute;
+  inset: auto 0 0;
+  z-index: 3;
+  padding: 8px 12px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.72);
+  font-size: 12px;
+  text-align: center;
   pointer-events: none;
 }
+.files-media .media-video { max-width: 100%; }
+.files-media .artifact-preview-video { max-height: 72vh; }
+
+.msg-user-media { display: grid; gap: 8px; justify-items: end; margin-top: 6px; width: 100%; }
+.msg-user-video { width: 460px; max-width: 100%; display: grid; gap: 5px; }
+.msg-user-video .media-video { overflow: hidden; border-radius: 16px; }
+.msg-user-video .media-name { color: var(--faint); font-size: 11px; text-align: right; }
+
+.composer-attachments .attach-chip.attach-chip-audio {
+  width: 230px;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  padding: 0 28px 0 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--panel-3);
+}
+.composer-attachments .attach-chip.attach-chip-audio .attach-remove { top: 50%; transform: translateY(-50%); right: 5px; }
+.composer-attachments .attach-chip.attach-chip-video { width: 220px; }
+.attach-chip-video .media-video { overflow: hidden; border-radius: 11px; }
+.attach-chip-video .media-video-start span { width: 42px; height: 42px; }
+.attach-chip-video .media-video-start svg { width: 21px; height: 21px; }
+.attach-chip-video .attach-remove { z-index: 4; }
+.attach-progress {
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  z-index: 4;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.75);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  pointer-events: none;
+}
+.attach-chip-audio .attach-progress { left: auto; right: 28px; top: 50%; transform: translateY(-50%); }
+.attach-chip-file .attach-progress { position: static; margin-right: 6px; flex: none; }
 
 /* Full media viewer: custom pinch/pan is necessary because the app viewport is
    intentionally non-scalable. The transform stays inside this clipped stage,

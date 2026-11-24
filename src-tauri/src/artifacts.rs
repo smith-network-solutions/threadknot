@@ -95,6 +95,13 @@ pub fn deliverable_mime(ext: &str) -> Option<&'static str> {
         "webm" => "video/webm",
         "mov" => "video/quicktime",
         "ogv" => "video/ogg",
+        // audio: same reason as video, an <audio> element needs a real type.
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
         // archives
         "zip" => "application/zip",
         "tar" => "application/x-tar",

@@ -20,7 +20,8 @@ import { claimJustSent } from "../lib/justSent";
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
 import { parseReply, replyPreview, type ReplyTarget } from "../lib/reply";
-import { isImageAttachment } from "../lib/attachments";
+import { isImageAttachment, mediaKind } from "../lib/attachments";
+import { AudioPlayer, VideoPlayer } from "./MediaPlayer";
 import {
   AgentMark,
   ArchiveIcon,
@@ -328,7 +329,7 @@ function ArtifactCard({
       <article className={`artifact-card artifact-kind-${kind}`}>
         <div className="artifact-inline-preview">
           <ArtifactPreview artifact={{ ...item, id: item.artifactId }} url={url} mode="inline" />
-          {kind !== "video" && (
+          {kind !== "video" && kind !== "audio" && (
             <button
               type="button"
               className="artifact-preview-hit"
@@ -868,6 +869,7 @@ function UserMessage({
 }) {
   const threadId = render.threadId;
   const images = (item.attachments ?? []).filter((a) => isImageAttachment(a.name, a.mimeType));
+  const clips = (item.attachments ?? []).filter((a) => mediaKind(a.name, a.mimeType));
   const reply = parseReply(item.text);
   const messageText = reply?.body ?? item.text;
   const hasText = messageText.trim().length > 0;
@@ -901,6 +903,23 @@ function UserMessage({
               machineId: render.machineId,
             });
             return <MessageImage key={a.id} url={url} name={a.name} />;
+          })}
+        </div>
+      )}
+      {render.http && threadId && clips.length > 0 && (
+        <div className="msg-user-media">
+          {clips.map((a) => {
+            const url = attachmentUrl(render.http!, threadId, a.id, {
+              machineId: render.machineId,
+            });
+            return mediaKind(a.name, a.mimeType) === "video" ? (
+              <div className="msg-user-video" key={a.id}>
+                <VideoPlayer url={url} name={a.name} />
+                <span className="media-name" title={a.name}>{a.name}</span>
+              </div>
+            ) : (
+              <AudioPlayer key={a.id} url={url} name={a.name} />
+            );
           })}
         </div>
       )}

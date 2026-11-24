@@ -11,7 +11,9 @@ import {
 } from "react";
 import type { ArtifactRecord } from "../../lib/protocol";
 import { Markdown } from "../Markdown";
-import { FileIcon, PlayIcon } from "../icons";
+import { AudioPlayer, VideoPlayer } from "../MediaPlayer";
+import { mediaKind } from "../../lib/attachments";
+import { FileIcon } from "../icons";
 
 const PdfViewer = lazy(() =>
   import("../files/PdfViewer").then((module) => ({ default: module.PdfViewer })),
@@ -21,7 +23,6 @@ const PdfPreview = lazy(() =>
 );
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif", "bmp"]);
-const VIDEO_EXTS = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
 const MARKDOWN_EXTS = new Set(["md", "markdown", "mdx"]);
 const HTML_EXTS = new Set(["html", "htm", "xhtml"]);
 const DOCUMENT_EXTS = new Set(["doc", "docx", "odt", "rtf", "pages"]);
@@ -36,6 +37,7 @@ export type ArtifactPreviewRecord = Pick<
 export type ArtifactKind =
   | "image"
   | "video"
+  | "audio"
   | "pdf"
   | "markdown"
   | "html"
@@ -58,7 +60,8 @@ export function artifactKind(artifact: ArtifactPreviewRecord): ArtifactKind {
   const ext = artifactExtension(artifact);
   const mime = artifact.mimeType.toLowerCase();
   if (IMAGE_EXTS.has(ext) || mime.startsWith("image/")) return "image";
-  if (VIDEO_EXTS.has(ext) || mime.startsWith("video/")) return "video";
+  const media = mediaKind(`x.${ext}`, mime);
+  if (media) return media;
   if (ext === "pdf" || mime === "application/pdf") return "pdf";
   if (MARKDOWN_EXTS.has(ext)) return "markdown";
   if (HTML_EXTS.has(ext)) return "html";
@@ -371,16 +374,7 @@ function ZoomableMedia({
         {kind === "image" ? (
           <img className="artifact-preview-image" src={url} alt={name} draggable={false} />
         ) : (
-          <div className="artifact-preview-video-wrap">
-            <video
-              className="artifact-preview-video"
-              src={url}
-              controls
-              playsInline
-              preload="metadata"
-              aria-label={`Video: ${name}`}
-            />
-          </div>
+          <VideoPlayer url={url} name={name} />
         )}
       </div>
       <span className="artifact-pinch-hint" aria-hidden="true">Pinch to zoom</span>
@@ -467,17 +461,13 @@ export function ArtifactPreview({
 
   if (kind === "video") {
     if (mode === "full") return <ZoomableMedia kind="video" url={url} name={artifact.name} />;
+    return <VideoPlayer url={url} name={artifact.name} />;
+  }
+
+  if (kind === "audio") {
     return (
-      <div className="artifact-preview-video-wrap">
-        <video
-          className="artifact-preview-video"
-          src={url}
-          controls
-          playsInline
-          preload="metadata"
-          aria-label={`Video: ${artifact.name}`}
-        />
-        <span className="artifact-video-hint" aria-hidden="true"><PlayIcon size={13} /> video</span>
+      <div className={`artifact-preview-audio mode-${mode}`}>
+        <AudioPlayer url={url} name={artifact.name} />
       </div>
     );
   }

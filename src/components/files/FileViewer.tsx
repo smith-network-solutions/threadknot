@@ -9,6 +9,8 @@ import { downloadViaShell } from "../../lib/download";
 import { Markdown } from "../Markdown";
 import { useStore } from "../../state/store";
 import { ChevronIcon, DownloadIcon, SearchIcon, XIcon } from "../icons";
+import { AudioPlayer, VideoPlayer } from "../MediaPlayer";
+import { mediaKind } from "../../lib/attachments";
 import { absoluteProjectPath, ViewerClipboardActions } from "./ViewerActions";
 
 const PdfViewer = lazy(() =>
@@ -16,8 +18,6 @@ const PdfViewer = lazy(() =>
 );
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif", "bmp"]);
-/** Played inline rather than offered as a binary download. */
-const VIDEO_EXTS = new Set(["mp4", "m4v", "webm", "mov", "ogv"]);
 const MARKDOWN_EXTS = new Set(["md", "markdown"]);
 const HTML_EXTS = new Set(["html", "htm", "xhtml"]);
 
@@ -171,7 +171,8 @@ export function FileViewer({
   const http = state.http;
   const ext = extOf(path);
   const isImage = IMAGE_EXTS.has(ext);
-  const isVideo = VIDEO_EXTS.has(ext);
+  // Played inline rather than offered as a binary download.
+  const media = mediaKind(`x.${ext}`);
   const isPdf = ext === "pdf";
   const isMarkdown = MARKDOWN_EXTS.has(ext);
   const isHtml = HTML_EXTS.has(ext);
@@ -187,10 +188,10 @@ export function FileViewer({
   const findInputRef = useRef<HTMLInputElement>(null);
   const dlRef = useRef<HTMLAnchorElement | null>(null);
 
-  // Image/video/PDF render straight from /file — no need to pull the bytes over
-  // WS, and for video that would mean buffering the whole thing just to decide
+  // Image/media/PDF render straight from /file — no need to pull the bytes over
+  // WS, and for media that would mean buffering the whole thing just to decide
   // it is binary.
-  const needsRead = !isImage && !isVideo && !isPdf;
+  const needsRead = !isImage && !media && !isPdf;
 
   // Every newly opened Markdown/HTML file starts in its rendered view.
   useEffect(() => setRendered(true), [path]);
@@ -346,14 +347,16 @@ export function FileViewer({
             artifact={{ id: path, name: path, relPath: path, mimeType: "image/*", sizeBytes: 0, op: "created" }}
             url={fileUrl(http, project.id, path, { machineId })} />
         )}
-        {isVideo && http && (
-          <div className="files-media">
-            <video
-              src={fileUrl(http, project.id, path, { machineId })}
-              controls
-              playsInline
-              preload="metadata"
-            />
+        {media && http && (
+          <div className="files-media" key={path}>
+            {media === "video" ? (
+              <VideoPlayer url={fileUrl(http, project.id, path, { machineId })} name={path} />
+            ) : (
+              <AudioPlayer
+                url={fileUrl(http, project.id, path, { machineId })}
+                name={path.slice(path.lastIndexOf("/") + 1)}
+              />
+            )}
           </div>
         )}
         {isPdf && http && (
@@ -361,7 +364,7 @@ export function FileViewer({
             <PdfViewer src={fileUrl(http, project.id, path, { machineId })} title={path} />
           </Suspense>
         )}
-        {(isImage || isVideo || isPdf) && !http && (
+        {(isImage || media || isPdf) && !http && (
           <div className="files-empty">Server connection unavailable.</div>
         )}
 

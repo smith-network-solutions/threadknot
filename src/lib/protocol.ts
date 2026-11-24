@@ -873,6 +873,8 @@ export interface OutgoingAttachment {
   name: string;
   mimeType: string;
   data: string;
+  /** A file already staged by `POST /attachment-upload`; `data` is then empty. */
+  uploadId?: string;
 }
 
 /** Attachment metadata persisted in the event log (bytes served separately). */

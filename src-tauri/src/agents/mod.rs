@@ -2224,13 +2224,33 @@ impl Hub {
         use base64::Engine as _;
         let mut meta = Vec::new();
         let mut refs = Vec::new();
+        // All of them, before any is moved: one missing upload must not consume
+        // the others and leave a retry with nothing to send.
+        for att in &attachments {
+            if let Some(upload) = &att.upload_id {
+                anyhow::ensure!(
+                    self.store.has_staged_upload(upload),
+                    "'{}' is no longer uploaded, attach it again",
+                    att.name
+                );
+            }
+        }
         for att in attachments {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(att.data.as_bytes())
-                .map_err(|_| anyhow::anyhow!("invalid attachment encoding"))?;
-            let m = self
-                .store
-                .write_attachment(thread_id, &att.name, &att.mime_type, &bytes)?;
+            let m = match &att.upload_id {
+                Some(upload) => self.store.adopt_staged_upload(
+                    thread_id,
+                    upload,
+                    &att.name,
+                    &att.mime_type,
+                )?,
+                None => {
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(att.data.as_bytes())
+                        .map_err(|_| anyhow::anyhow!("invalid attachment encoding"))?;
+                    self.store
+                        .write_attachment(thread_id, &att.name, &att.mime_type, &bytes)?
+                }
+            };
             if let Some(path) = self.store.attachment_path(thread_id, &m.id) {
                 refs.push(AttachmentRef {
                     name: m.name.clone(),

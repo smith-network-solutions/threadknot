@@ -507,6 +507,12 @@ pub fn build_router(state: ServerState) -> Router {
             .route("/api/peer/identity", get(peer_identity_handler));
     }
 
+    // Big attachments are a client-to-its-own-machine upload, never a relay or
+    // mesh one.
+    if !state.policy.is_remote() && !state.policy.is_mesh() {
+        app = app.route("/attachment-upload", post(attachment_upload_handler));
+    }
+
     // A Bosun webhook: LAN callers, and — through the relay — the external
     // services that are the reason webhooks exist. Never the mesh listener,
     // which speaks only to paired machines.
@@ -694,6 +700,7 @@ pub(crate) async fn proxy_peer_bytes(
     machine_id: &str,
     endpoint: &str,
     params: &HashMap<String, String>,
+    range: Option<axum::http::HeaderValue>,
     on_behalf_of: Option<Vec<Capability>>,
 ) -> axum::response::Response {
     use axum::http::StatusCode;
@@ -748,6 +755,10 @@ pub(crate) async fn proxy_peer_bytes(
     if let Some(value) = crate::ingress::mesh_grants_header_value(on_behalf_of.as_deref()) {
         request = request.header(crate::ingress::MESH_GRANTS_HEADER, value);
     }
+    // Seeking in a video or audio clip on another machine is a range request.
+    if let Some(range) = range {
+        request = request.header(axum::http::header::RANGE, range);
+    }
     let resp = match request.send().await {
         Ok(r) => r,
         Err(e) => {
@@ -757,7 +768,7 @@ pub(crate) async fn proxy_peer_bytes(
     let status =
         StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let mut builder = axum::response::Response::builder().status(status);
-    for name in ["content-type", "content-disposition", "content-length", "x-content-type-options"] {
+    for name in ["content-type", "content-disposition", "content-length", "x-content-type-options", "content-range", "accept-ranges"] {
         if let Some(v) = resp.headers().get(name) {
             if let Ok(v) = axum::http::HeaderValue::from_bytes(v.as_bytes()) {
                 builder = builder.header(name, v);
@@ -795,7 +806,8 @@ pub(crate) async fn maybe_proxy_bytes(
     if let Some(server) = state.servernet.registry.by_machine(mid) {
         return Some(crate::servers::proxy_bytes(&server, endpoint, params, headers).await);
     }
-    Some(proxy_peer_bytes(state, mid, endpoint, params, principal.mesh_assertion()).await)
+    let range = headers.get(axum::http::header::RANGE).cloned();
+    Some(proxy_peer_bytes(state, mid, endpoint, params, range, principal.mesh_assertion()).await)
 }
 
 /// A capability refusal as an HTTP response. Deliberately says *what* was
@@ -851,14 +863,8 @@ async fn attachment_handler(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    match axum::response::Response::builder()
-        .header(axum::http::header::CONTENT_TYPE, crate::store::mime_for_ext(ext))
-        .header(axum::http::header::CONTENT_LENGTH, total)
-        .body(crate::files::stream_range(file, 0, total))
-    {
-        Ok(r) => r,
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "response error").into_response(),
-    }
+    let mime = axum::http::HeaderValue::from_static(crate::store::mime_for_ext(ext));
+    crate::files::serve_bytes(file, total, mime, None, &headers, &params)
 }
 
 /// Open a file and read its length in one step, so a streamed response can still
@@ -922,71 +928,85 @@ async fn artifact_file_handler(
     let mime = HeaderValue::from_str(&resolved)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
 
-    let download = params.get("download").map(String::as_str) == Some("1");
-    let disposition = crate::files::content_disposition(&crate::protocol::artifact_file_name(&rec));
-
-    // Range support exists for video: without it a <video> element cannot seek,
-    // so scrubbing a recorded walkthrough silently does nothing.
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        // Query form so the same URL still seeks through the peer byte proxy,
-        // which forwards the query string but not request headers.
-        .or_else(|| params.get("range").cloned())
-        .and_then(|raw| parse_byte_range(&raw, total));
-
-    let mut resp = axum::response::Response::builder()
-        .header(header::CONTENT_TYPE, mime)
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        .header(header::ACCEPT_RANGES, "bytes");
-    if download {
-        resp = resp.header(header::CONTENT_DISPOSITION, disposition);
-    }
-
-    let (status, start, len) = match range {
-        Some((start, end)) => {
-            resp = resp.header(
-                header::CONTENT_RANGE,
-                format!("bytes {start}-{end}/{total}"),
-            );
-            (StatusCode::PARTIAL_CONTENT, start, end - start + 1)
-        }
-        None => (StatusCode::OK, 0, total),
-    };
-    resp = resp.header(header::CONTENT_LENGTH, len);
-    match resp.status(status).body(crate::files::stream_range(file, start, len)) {
-        Ok(r) => r,
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "response error").into_response(),
-    }
+    let disposition = (params.get("download").map(String::as_str) == Some("1"))
+        .then(|| crate::files::content_disposition(&crate::protocol::artifact_file_name(&rec)));
+    crate::files::serve_bytes(file, total, mime, disposition, &headers, &params)
 }
 
-/// Parse a single-range `bytes=start-end` value against a known total length.
-/// Multi-range requests are not supported; returning `None` makes the caller
-/// serve the whole body, which is a legal response to any range request.
-fn parse_byte_range(raw: &str, total: u64) -> Option<(u64, u64)> {
-    if total == 0 {
-        return None;
+/// Stage a file too big to ride inside a `turn.start` frame, returning the id
+/// the turn then names as `uploadId`. `POST /attachment-upload?mime=...` with
+/// the raw bytes as the body, written to disk as they arrive.
+///
+/// LAN/desktop listener only: the relay has no business carrying gigabytes, and
+/// a thread on another machine would need the bytes there rather than here.
+async fn attachment_upload_handler(
+    State(state): State<ServerState>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    // Same grant as the `turn.start` it feeds.
+    if let Err(resp) = authorize_bytes(&state, &headers, &params, Capability::Threads) {
+        return *resp;
     }
-    let spec = raw.trim().strip_prefix("bytes=")?;
-    if spec.contains(',') {
-        return None;
-    }
-    let (start_s, end_s) = spec.split_once('-')?;
-    let (start, end) = match (start_s.trim(), end_s.trim()) {
-        // "bytes=-N" — the trailing N bytes.
-        ("", last) => {
-            let n: u64 = last.parse().ok()?;
-            (total.saturating_sub(n.min(total)), total - 1)
-        }
-        // "bytes=N-" — from N to the end.
-        (first, "") => (first.parse().ok()?, total - 1),
-        (first, last) => (first.parse().ok()?, last.parse::<u64>().ok()?.min(total - 1)),
+    let Some(mime) = params.get("mime") else {
+        return (StatusCode::BAD_REQUEST, "missing params").into_response();
     };
-    if start > end || start >= total {
-        return None;
+    let cap = crate::limits::MAX_STAGED_UPLOAD_BYTES;
+    let too_big = || (StatusCode::PAYLOAD_TOO_LARGE, "that file is over the 2 GB limit").into_response();
+    let declared = headers
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    if declared.is_some_and(|n| n > cap) {
+        return too_big();
     }
-    Some((start, end))
+    let Ok((id, path)) = state.hub.store.new_staged_upload(mime) else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "cannot stage upload").into_response();
+    };
+    // Runs on every early return AND when the client goes away mid-upload
+    // (hyper drops this future), so a cancelled upload leaves nothing behind.
+    // Declared before the file handle: locals drop in reverse order, and
+    // Windows will not remove a file that is still open.
+    struct Partial(Option<std::path::PathBuf>);
+    impl Drop for Partial {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    let part = path.with_extension("part");
+    let mut guard = Partial(Some(part.clone()));
+    let Ok(mut file) = tokio::fs::File::create(&part).await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "cannot stage upload").into_response();
+    };
+    let mut total: u64 = 0;
+    let mut stream = body.into_data_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else {
+            return (StatusCode::BAD_REQUEST, "upload interrupted").into_response();
+        };
+        total += chunk.len() as u64;
+        if total > cap {
+            return too_big();
+        }
+        if file.write_all(&chunk).await.is_err() {
+            return (StatusCode::INSUFFICIENT_STORAGE, "could not write the file").into_response();
+        }
+    }
+    if file.flush().await.is_err() {
+        return (StatusCode::INSUFFICIENT_STORAGE, "could not write the file").into_response();
+    }
+    drop(file.into_std().await);
+    if std::fs::rename(&part, &path).is_err() {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "cannot stage upload").into_response();
+    }
+    guard.0 = None;
+    axum::Json(json!({ "uploadId": id, "sizeBytes": total })).into_response()
 }
 
 /// The Hermes picker entry is built from the registry, not a network probe:

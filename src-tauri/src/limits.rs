@@ -78,7 +78,13 @@ pub const EVENT_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(10);
 /// the per-file limit without raising this one closes the socket mid-send.
 pub const MAX_WS_MESSAGE_BYTES: usize = 48 << 20;
 
-// HTTP request bodies need no constant here: axum's `DefaultBodyLimit` already
+/// Largest file `POST /attachment-upload` will stage, streamed straight to disk.
+///
+/// A legitimate heavy user: a few minutes of 4K phone video. The bytes never sit
+/// in memory, so the ceiling protects the disk rather than RAM.
+pub const MAX_STAGED_UPLOAD_BYTES: u64 = 2 << 30;
+
+// The remaining HTTP request bodies need no constant here: axum's `DefaultBodyLimit` already
 // caps them at 2 MiB, it applies to every extractor in this app that reads a body
 // (`axum::Json`, on the pairing, push, session and peer routes) and it is nowhere
 // disabled. Adding a layer would only create a second number to keep in

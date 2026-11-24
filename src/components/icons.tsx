@@ -472,6 +472,9 @@ export const DollarIcon = (p: IconProps) =>
     p,
   );
 
+export const PauseIcon = (p: IconProps) =>
+  svg(<path d="M7 5.5h3.6v13H7zM13.4 5.5H17v13h-3.6z" fill="currentColor" stroke="none" />, p);
+
 export const PlayIcon = (p: IconProps) =>
   svg(<path d="M8 5.5v13l10-6.5-10-6.5z" fill="currentColor" stroke="none" />, p);
 
