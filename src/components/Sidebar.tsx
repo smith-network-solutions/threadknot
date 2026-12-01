@@ -98,6 +98,7 @@ import {
   threadNeedsAttention,
   threadInView,
   threadSettled,
+  type SettleContext,
   useStore,
   workspaceIdForProject,
   type AppState,
@@ -301,30 +302,108 @@ function groupDispatchChildren(threads: Thread[]): {
   return { parents, workersOf };
 }
 
+/** A dispatched worker is done the moment it stops: not working, not waiting
+ *  on an approval, and not the chat you are looking at. Its report has already
+ *  gone back to the thread that sent it, so an unread finish is not a reason to
+ *  keep it in the list — that is the parent's attention, not the worker's. */
+function workerDone(ctx: { activeThreadId: string | null }, worker: Thread): boolean {
+  if (ctx.activeThreadId === worker.id) return false;
+  return worker.status !== "running" && worker.status !== "waiting_approval";
+}
+
+/** Everything a thread list needs to draw itself: the chats, which of them are
+ *  parked, and each chat's workers split by whether they are still working.
+ *
+ *  Workers that are still going hang under their chat. Finished ones go to the
+ *  settled shelf, filed under a greyed copy of the chat that sent them. A chat
+ *  with a worker still running stays in the list, or that worker would be
+ *  hidden on the shelf while it works. */
+interface SettledSplit {
+  active: Thread[];
+  settled: Thread[];
+  /** Workers still working (or opened), by parent id. */
+  liveOf: Map<string, Thread[]>;
+  /** Finished workers, by parent id: the shelf's business. */
+  doneOf: Map<string, Thread[]>;
+  /** Every chat in the list by id, so the shelf can name a parent. */
+  chatsById: Map<string, Thread>;
+}
+
+function splitThreads(
+  threads: Thread[],
+  ctx: SettleContext,
+  autoSettleDays: number | null,
+  now: number,
+): SettledSplit {
+  const { parents, workersOf } = groupDispatchChildren(threads);
+  const liveOf = new Map<string, Thread[]>();
+  const doneOf = new Map<string, Thread[]>();
+  for (const [parentId, workers] of workersOf) {
+    const live = workers.filter((w) => !workerDone(ctx, w));
+    const done = workers.filter((w) => workerDone(ctx, w));
+    if (live.length > 0) liveOf.set(parentId, live);
+    if (done.length > 0) doneOf.set(parentId, done);
+  }
+  const active: Thread[] = [];
+  const settled: Thread[] = [];
+  for (const t of parents) {
+    const parked = !liveOf.has(t.id) && threadSettled(ctx, t, autoSettleDays, now);
+    (parked ? settled : active).push(t);
+  }
+  settled.sort(
+    (a, b) =>
+      cmpDesc(a.settledAt ?? a.updatedAt, b.settledAt ?? b.updatedAt) ||
+      cmpDesc(a.id, b.id),
+  );
+  const chatsById = new Map(parents.map((t) => [t.id, t]));
+  return { active, settled, liveOf, doneOf, chatsById };
+}
+
 function useSettledSplit(
   threads: Thread[],
   autoSettleDays: number | null,
   now: number,
-): { active: Thread[]; settled: Thread[] } {
+): SettledSplit {
   const { state } = useStore();
   const { attention, activeThreadId } = state;
   return useMemo(() => {
-    const active: Thread[] = [];
-    const settled: Thread[] = [];
-    const ctx = { attention, activeThreadId };
-    for (const t of threads) {
-      (threadSettled(ctx, t, autoSettleDays, now) ? settled : active).push(t);
-    }
-    active.sort(
+    const split = splitThreads(threads, { attention, activeThreadId }, autoSettleDays, now);
+    split.active.sort(
       (a, b) => cmpDesc(a.createdAt, b.createdAt) || cmpDesc(a.id, b.id),
     );
-    settled.sort(
-      (a, b) =>
-        cmpDesc(a.settledAt ?? a.updatedAt, b.settledAt ?? b.updatedAt) ||
-        cmpDesc(a.id, b.id),
-    );
-    return { active, settled };
+    return split;
   }, [threads, attention, activeThreadId, autoSettleDays, now]);
+}
+
+/** One line of the shelf: a parked chat, or a greyed stand-in for a chat that
+ *  is still in the list, followed by the finished workers it sent. */
+interface ShelfGroup {
+  head: Thread;
+  /** The head is a stand-in: the real chat is still in the list above. */
+  ghost: boolean;
+  workers: Thread[];
+  stamp: string;
+}
+
+function shelfGroups(
+  settled: Thread[],
+  doneOf: Map<string, Thread[]>,
+  chatsById: Map<string, Thread>,
+): ShelfGroup[] {
+  const parked = (t: Thread) => t.settledAt ?? t.updatedAt;
+  const latest = (head: string, workers: Thread[]) =>
+    workers.reduce((max, w) => (parked(w) > max ? parked(w) : max), head);
+  const onShelf = new Set(settled.map((t) => t.id));
+  const groups: ShelfGroup[] = settled.map((t) => {
+    const workers = doneOf.get(t.id) ?? [];
+    return { head: t, ghost: false, workers, stamp: latest(parked(t), workers) };
+  });
+  for (const [parentId, workers] of doneOf) {
+    const head = chatsById.get(parentId);
+    if (!head || onShelf.has(parentId)) continue;
+    groups.push({ head, ghost: true, workers, stamp: latest("", workers) });
+  }
+  return groups.sort((a, b) => cmpDesc(a.stamp, b.stamp) || cmpDesc(a.head.id, b.head.id));
 }
 
 /** The workers a thread has dispatched, as a collapsible tail under its row.
@@ -408,6 +487,8 @@ function DispatchWorkers({
  *  have to un-settle. */
 function SettledShelf({
   threads,
+  doneOf,
+  chatsById,
   forceOpen,
   inHermesView = false,
   inStream = false,
@@ -418,6 +499,9 @@ function SettledShelf({
   onAddFolder,
 }: {
   threads: Thread[];
+  /** Finished workers by parent, and the chats they can be filed under. */
+  doneOf?: Map<string, Thread[]>;
+  chatsById?: Map<string, Thread>;
   forceOpen: boolean;
   /** Set when this shelf hangs off a Hermes gateway group; forwarded so a
    *  parked chat a local agent has taken back still greys correctly. */
@@ -434,9 +518,14 @@ function SettledShelf({
   const { state } = useStore();
   const [open, setOpen] = useState(false);
   const [count, setCount] = useState(SETTLED_PAGE_SIZE);
-  if (threads.length === 0) return null;
-  const shown = forceOpen ? threads : open ? threads.slice(0, count) : [];
-  const hidden = threads.length - shown.length;
+  const groups = useMemo(
+    () => shelfGroups(threads, doneOf ?? new Map(), chatsById ?? new Map()),
+    [threads, doneOf, chatsById],
+  );
+  if (groups.length === 0) return null;
+  const total = groups.reduce((n, g) => n + (g.ghost ? 0 : 1) + g.workers.length, 0);
+  const shown = forceOpen ? groups : open ? groups.slice(0, count) : [];
+  const hidden = groups.length - shown.length;
   return (
     <>
       {!forceOpen && (
@@ -449,24 +538,38 @@ function SettledShelf({
           <ChevronIcon size={11} open={open} className="row-chevron" />
           <FolderIcon size={13} className="settled-shelf-icon" />
           <span className="settled-shelf-label">settled</span>
-          <span className="settled-shelf-count">{threads.length}</span>
+          <span className="settled-shelf-count">{total}</span>
         </button>
       )}
-      {shown.map((t) => (
-        <ThreadRow
-          key={t.id}
-          thread={t}
-          active={state.activeThreadId === t.id}
-          inHermesView={inHermesView}
-          inStream={inStream}
-          view={view}
-          settled
-          lit={forceOpen}
-          folders={folders}
-          folderId={folderAssignments[t.id]}
-          onMoveToFolder={onMoveToFolder}
-          onAddFolder={onAddFolder}
-        />
+      {shown.map(({ head: t, ghost, workers }) => (
+        <Fragment key={t.id}>
+          <ThreadRow
+            thread={t}
+            active={!ghost && state.activeThreadId === t.id}
+            inHermesView={inHermesView}
+            inStream={inStream}
+            view={view}
+            settled
+            ghost={ghost}
+            lit={forceOpen}
+            folders={ghost ? undefined : folders}
+            folderId={ghost ? undefined : folderAssignments[t.id]}
+            onMoveToFolder={ghost ? undefined : onMoveToFolder}
+            onAddFolder={ghost ? undefined : onAddFolder}
+          />
+          {workers.map((w) => (
+            <ThreadRow
+              key={w.id}
+              thread={w}
+              active={state.activeThreadId === w.id}
+              inStream={inStream}
+              view={view}
+              settled
+              lit={forceOpen}
+              nested
+            />
+          ))}
+        </Fragment>
       ))}
       {open && hidden > 0 && !forceOpen && (
         <button
@@ -510,11 +613,11 @@ function QuickChatsSection({
   // Workers are filed under the thread that sent them, so the paging, the
   // settled split and the header count below all see one row per CHAT rather
   // than one per agent a chat happens to have out.
-  const { parents, workersOf } = useMemo(
-    () => groupDispatchChildren(threads),
-    [threads],
+  const { active, settled, liveOf, doneOf, chatsById } = useSettledSplit(
+    threads,
+    autoSettleDays,
+    now,
   );
-  const { active, settled } = useSettledSplit(parents, autoSettleDays, now);
   const ordered = useMemo(
     () =>
       recentFirst
@@ -561,7 +664,7 @@ function QuickChatsSection({
                 view={view}
               />
               <DispatchWorkers
-                workers={workersOf.get(thread.id) ?? []}
+                workers={liveOf.get(thread.id) ?? []}
                 forceOpen={forceOpen}
                 view={view}
               />
@@ -580,7 +683,13 @@ function QuickChatsSection({
               </span>
             </button>
           )}
-          <SettledShelf threads={settled} forceOpen={forceOpen} view={view} />
+          <SettledShelf
+            threads={settled}
+            doneOf={doneOf}
+            chatsById={chatsById}
+            forceOpen={forceOpen}
+            view={view}
+          />
         </div>
       )}
     </section>
@@ -746,30 +855,16 @@ function StreamSection({
   const { state } = useStore();
   const [limit, setLimit] = useState(STREAM_PAGE_SIZE);
   const { attention, activeThreadId } = state;
-  const { active, settled } = useMemo(() => {
-    const ctx = { attention, activeThreadId };
-    const active: Thread[] = [];
-    const settled: Thread[] = [];
-    for (const t of threads) {
-      (threadSettled(ctx, t, autoSettleDays, now) ? settled : active).push(t);
-    }
-    active.sort(
+  const { active: parents, settled, liveOf, doneOf, chatsById } = useMemo(() => {
+    const split = splitThreads(threads, { attention, activeThreadId }, autoSettleDays, now);
+    split.active.sort(
       (a, b) =>
         (a.favorite ? 0 : 1) - (b.favorite ? 0 : 1) ||
         cmpDesc(a.updatedAt, b.updatedAt) ||
         cmpDesc(a.id, b.id),
     );
-    settled.sort(
-      (a, b) =>
-        cmpDesc(a.settledAt ?? a.updatedAt, b.settledAt ?? b.updatedAt) ||
-        cmpDesc(a.id, b.id),
-    );
-    return { active, settled };
+    return split;
   }, [threads, attention, activeThreadId, autoSettleDays, now]);
-  const { parents, workersOf } = useMemo(
-    () => groupDispatchChildren(active),
-    [active],
-  );
   // Paging never hides the chat you are in or one that wants you.
   const shown = pageActiveThreads(
     parents,
@@ -795,7 +890,7 @@ function StreamSection({
             inStream
           />
           <DispatchWorkers
-            workers={workersOf.get(t.id) ?? []}
+            workers={liveOf.get(t.id) ?? []}
             forceOpen={false}
             view={view}
           />
@@ -812,7 +907,14 @@ function StreamSection({
           </span>
         </button>
       )}
-      <SettledShelf threads={settled} forceOpen={false} inStream view={view} />
+      <SettledShelf
+        threads={settled}
+        doneOf={doneOf}
+        chatsById={chatsById}
+        forceOpen={false}
+        inStream
+        view={view}
+      />
     </div>
   );
 }
@@ -1240,6 +1342,7 @@ function ThreadRow({
   thread,
   active,
   settled = false,
+  ghost = false,
   lit = false,
   nested = false,
   inHermesView = false,
@@ -1257,6 +1360,9 @@ function ThreadRow({
   /** Rendered as a compact row inside the settled shelf. The row still opens
    *  the chat normally — settling is about attention, not access. */
   settled?: boolean;
+  /** A greyed stand-in on the shelf for a chat still in the list, heading the
+   *  finished workers it sent. Opens the chat; has no settle button of its own. */
+  ghost?: boolean;
   /** Keep a shelf row at full strength. Set while searching: a match that
    *  renders at resting-shelf opacity reads as a disabled non-result. */
   lit?: boolean;
@@ -1297,7 +1403,7 @@ function ThreadRow({
   // One modifier appended to every variant's className, the same way `.slim`
   // and `.recede` are done — the row has four return paths and a wrapper div
   // would change where its menu portal's clicks land.
-  const nest = nested ? " is-worker" : "";
+  const nest = `${nested ? " is-worker" : ""}${ghost ? " is-ghost" : ""}`;
   const needsAttention = !active && threadNeedsAttention(state, thread);
   // Inverted prominence: a chat that is merely BUSY is not your problem yet,
   // so it recedes. Brightness is reserved for rows that want a human —
@@ -1730,7 +1836,7 @@ function ThreadRow({
       )}
     </>
   );
-  const settleEl = (
+  const settleEl = ghost ? null : (
     <>
       <button
         ref={settleBtnRef}
@@ -2596,11 +2702,11 @@ function WorkspaceSection({
   // (newest-created first) so a row never moves under the cursor while an
   // agent works; settled chats order by when they were parked, because that
   // is what you scan the shelf by.
-  const { parents, workersOf } = useMemo(
-    () => groupDispatchChildren(threads),
-    [threads],
+  const { active, settled, liveOf, doneOf, chatsById } = useSettledSplit(
+    threads,
+    autoSettleDays,
+    now,
   );
-  const { active, settled } = useSettledSplit(parents, autoSettleDays, now);
   // Chats sit where they were dragged. Applied to the split's output because
   // that is what actually reaches a row: the static creation-date sort inside
   // it would otherwise overwrite any order imposed further up. The shelf keeps
@@ -2840,7 +2946,7 @@ function WorkspaceSection({
                         onAddFolder={(threadId) => onAddChatFolder(threadId)}
                       />
                       <DispatchWorkers
-                        workers={workersOf.get(thread.id) ?? []}
+                        workers={liveOf.get(thread.id) ?? []}
                         forceOpen={forceOpen}
                         view={view}
                       />
@@ -2871,7 +2977,7 @@ function WorkspaceSection({
                 }}
               />
               <DispatchWorkers
-                workers={workersOf.get(t.id) ?? []}
+                workers={liveOf.get(t.id) ?? []}
                 forceOpen={forceOpen}
                 view={view}
               />
@@ -2891,7 +2997,7 @@ function WorkspaceSection({
                 shown={shown}
                 activeThreads={unstarred}
                 assignments={chatFolderAssignments}
-                workersOf={workersOf}
+                workersOf={liveOf}
                 forceOpen={forceOpen}
                 view={view}
                 onMoveToFolder={onMoveChatToFolder}
@@ -2928,6 +3034,8 @@ function WorkspaceSection({
               already flattened into the list above). */}
           <SettledShelf
             threads={settled}
+            doneOf={doneOf}
+            chatsById={chatsById}
             forceOpen={forceOpen}
             view={view}
             folders={chatFolders}
