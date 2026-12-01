@@ -1866,43 +1866,14 @@ impl Hub {
             mcp_endpoint,
         };
         let agent = lane.agent;
-        let thread_id = thread.id.clone();
-        let hub = Arc::clone(self);
-        let my_tx = tx.clone();
-        tokio::spawn(async move {
-            let result = match agent {
+        self.supervise_driver(thread.id.clone(), &tx, async move {
+            match agent {
                 // Claudex is the same harness on a different backend: one
                 // driver, and the profile in `ctx` decides the environment.
                 Agent::Claude | Agent::Claudex => claude::run(ctx, rx).await,
                 Agent::Codex => codex::run(ctx, rx).await,
                 Agent::Kimi => kimi::run(ctx, rx).await,
                 Agent::Hermes => hermes::run(ctx, rx).await,
-            };
-            if let Err(e) = result {
-                tracing::error!("driver for {thread_id} died: {e:#}");
-                hub.emit(
-                    &thread_id,
-                    AgentEvent::Error {
-                        message: format!("{e:#}"),
-                    },
-                );
-            }
-            // Only clean up if the registered handle is still OURS — an agent
-            // switch may already have replaced it with a live driver.
-            let mut sessions = hub.sessions.lock().unwrap();
-            let ours = sessions
-                .get(&thread_id)
-                .map(|h| h.cmd_tx.same_channel(&my_tx))
-                .unwrap_or(false);
-            if ours {
-                sessions.remove(&thread_id);
-            }
-            drop(sessions);
-            if ours {
-                let _ = hub
-                    .store
-                    .update_thread(&thread_id, |t| t.status = ThreadStatus::Idle);
-                hub.broadcast_state("threads", None);
             }
         });
         sessions.insert(
@@ -3052,6 +3023,53 @@ impl Hub {
         self.start_turn(thread_id, lines.join("\n"), Vec::new())
     }
 
+    /// Run a driver and clean up after it. Holds only a WEAK handle to the
+    /// command channel, on purpose: a strong copy here kept the channel open for
+    /// as long as the driver ran, so removing the session handle
+    /// (`stop_session`: a deleted chat, a retired worker) never reached the
+    /// driver as a closed channel and the agent CLI ran on until the app quit.
+    /// Found Dec 1, 2026 with 43 idle Claude processes holding 13 GB.
+    fn supervise_driver<F>(
+        self: &Arc<Self>,
+        thread_id: String,
+        tx: &mpsc::UnboundedSender<AgentCommand>,
+        driver: F,
+    ) where
+        F: std::future::Future<Output = Result<()>> + Send + 'static,
+    {
+        let hub = Arc::clone(self);
+        let my_tx = tx.downgrade();
+        tokio::spawn(async move {
+            if let Err(e) = driver.await {
+                tracing::error!("driver for {thread_id} died: {e:#}");
+                hub.emit(
+                    &thread_id,
+                    AgentEvent::Error {
+                        message: format!("{e:#}"),
+                    },
+                );
+            }
+            // Only clean up if the registered handle is still OURS — an agent
+            // switch may already have replaced it with a live driver.
+            let mut sessions = hub.sessions.lock().unwrap();
+            let ours = sessions
+                .get(&thread_id)
+                .zip(my_tx.upgrade())
+                .map(|(h, mine)| h.cmd_tx.same_channel(&mine))
+                .unwrap_or(false);
+            if ours {
+                sessions.remove(&thread_id);
+            }
+            drop(sessions);
+            if ours {
+                let _ = hub
+                    .store
+                    .update_thread(&thread_id, |t| t.status = ThreadStatus::Idle);
+                hub.broadcast_state("threads", None);
+            }
+        });
+    }
+
     pub fn stop_session(&self, thread_id: &str) {
         self.sessions.lock().unwrap().remove(thread_id);
         self.mcp.revoke_thread(thread_id);
@@ -3974,6 +3992,36 @@ mod tests {
         drop(hub);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Stopping a session has to reach the driver, or its agent CLI keeps
+    /// running: the driver exits when its command channel closes, and the
+    /// supervisor must not be what keeps that channel open.
+    #[tokio::test]
+    async fn stopping_a_session_ends_its_driver() {
+        let (root, store, project, settings) = test_store("stop-session");
+        let thread = store
+            .create_thread(project.id, Agent::Claude, settings, None)
+            .unwrap();
+        let hub = Hub::new(Arc::clone(&store), 42800);
+        let (tx, mut rx) = mpsc::unbounded_channel::<AgentCommand>();
+        let (ended_tx, ended_rx) = tokio::sync::oneshot::channel();
+        hub.supervise_driver(thread.id.clone(), &tx, async move {
+            // A driver idles on its channel between turns, like the real ones.
+            while rx.recv().await.is_some() {}
+            let _ = ended_tx.send(());
+            Ok(())
+        });
+        hub.sessions.lock().unwrap().insert(
+            thread.id.clone(),
+            SessionHandle { cmd_tx: tx, key: ("claude".into(), None) },
+        );
+        hub.stop_session(&thread.id);
+        tokio::time::timeout(std::time::Duration::from_secs(2), ended_rx)
+            .await
+            .expect("the driver kept running after its session was stopped")
+            .unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// Switching profile cannot be applied to a live child (it is bound to the
