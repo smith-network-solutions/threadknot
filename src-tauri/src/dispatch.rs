@@ -544,6 +544,32 @@ pub fn conclude_worker(
     hub.broadcast_state("dispatches", None);
     deliver_report(hub, &updated);
     release_tree(hub, &updated);
+    retire_worker(hub, thread_id);
+}
+
+/// How long a finished worker's agent process lingers before it is stopped:
+/// long enough for the turn's last events to land, short enough that a fan-out
+/// does not leave a process per worker holding memory.
+const WORKER_RETIRE_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stop a finished worker's agent process. Each one is a full CLI holding
+/// hundreds of MB, and nothing else ever stops it: before this, a day of
+/// dispatching left dozens running for good. The thread itself stays, and so
+/// does its native session, so a follow-up in the worker's chat simply
+/// resumes it. Skipped if someone has already started another turn there.
+fn retire_worker(hub: &Arc<Hub>, thread_id: &str) {
+    let hub = Arc::clone(hub);
+    let thread_id = thread_id.to_string();
+    tokio::spawn(async move {
+        tokio::time::sleep(WORKER_RETIRE_DELAY).await;
+        let idle = hub
+            .store
+            .thread(&thread_id)
+            .is_some_and(|t| t.status == crate::protocol::ThreadStatus::Idle);
+        if idle {
+            hub.stop_session(&thread_id);
+        }
+    });
 }
 
 /// Hand the finished record to whoever is waiting for it. Local dispatches
