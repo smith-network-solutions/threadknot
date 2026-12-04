@@ -608,6 +608,7 @@ export type Action =
   | { type: "update"; update: import("../lib/protocol").UpdateStatus | null }
   | { type: "attentionSync"; attention: Record<string, true> }
   | { type: "attentionClear"; threadId: string }
+  | { type: "attentionClearMany"; threadIds: readonly string[] }
   | {
       type: "queueMessage";
       threadId: string;
@@ -704,6 +705,20 @@ export function workspaceIdForProject(
  *  reload. */
 export function threadNeedsAttention(state: AppState, thread: Thread): boolean {
   return !!state.attention[thread.id] || thread.status === "waiting_approval";
+}
+
+/** The chats here wearing an unread marker this device can put out.
+ *
+ *  `waiting_approval` is deliberately excluded. That badge is a live gate with
+ *  an agent blocked behind it, and the only thing that resolves it is
+ *  answering. Clearing it would put the light out while the work stays stuck,
+ *  which is the one failure a notification exists to prevent. So a workspace
+ *  held up by a real question keeps pulsing, and this returns nothing. */
+export function clearableAttention(
+  state: AppState,
+  threads: readonly Thread[],
+): string[] {
+  return threads.filter((t) => state.attention[t.id]).map((t) => t.id);
 }
 
 /** What a whole project is doing, for the sidebar's project-level indicator.
@@ -919,6 +934,17 @@ export function reducer(state: AppState, action: Action): AppState {
       if (!state.attention[action.threadId]) return state;
       const attention = { ...state.attention };
       delete attention[action.threadId];
+      return { ...state, attention };
+    }
+    case "attentionClearMany": {
+      // "I've seen all of these" for a whole workspace at once. Reading every
+      // chat one by one is the only other way to put a rail tile's light out,
+      // and chats settle or sit in collapsed folders where they are a hunt to
+      // find, so the light outlives the work that earned it.
+      const stale = action.threadIds.filter((id) => state.attention[id]);
+      if (stale.length === 0) return state;
+      const attention = { ...state.attention };
+      for (const id of stale) delete attention[id];
       return { ...state, attention };
     }
     case "queueMessage": {
