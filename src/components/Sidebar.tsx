@@ -92,6 +92,7 @@ import {
   hermesAttentionThreads,
   allProjects,
   allWorkspaces,
+  clearableAttention,
   personById,
   projectActivity,
   workspaceServer,
@@ -5963,6 +5964,17 @@ export const Sidebar = memo(function Sidebar({
     () => new Map([...sectionData].map(([id, d]) => [id, d.threads])),
     [sectionData],
   );
+  /** Unread chats the open workspace menu can put out in one go. Read from
+   *  `sectionData`, so it spans every folder under the workspace, including
+   *  the collapsed ones. That is the whole point: those are the chats a tile
+   *  stays lit for and that nobody can find to open. */
+  const menuClearable = useMemo(
+    () =>
+      menu
+        ? clearableAttention(state, threadsByWorkspace.get(menu.workspace.id) ?? [])
+        : [],
+    [menu, state, threadsByWorkspace],
+  );
 
   // The center-screen new-thread empty state is not a destination. Whenever a
   // workspace is the selected destination but no chat or draft is open, put a
@@ -6903,6 +6915,25 @@ export const Sidebar = memo(function Sidebar({
                 toggleWorkspaceNotify(menu.workspace.id);
               },
             },
+            // Only offered when there is something to put out, so the menu
+            // never carries a command that would do nothing. A workspace lit
+            // solely by a pending approval has no entry here on purpose: see
+            // `clearableAttention`.
+            ...(menuClearable.length > 0
+              ? [
+                  {
+                    label: `Clear ${menuClearable.length} notification${
+                      menuClearable.length === 1 ? "" : "s"
+                    }`,
+                    icon: <CheckIcon size={13} />,
+                    onSelect: () =>
+                      dispatch({
+                        type: "attentionClearMany",
+                        threadIds: menuClearable,
+                      }),
+                  },
+                ]
+              : []),
             {
               label: menu.workspace.favorite ? "Unfavorite workspace" : "Favorite workspace",
               icon: <StarIcon size={13} filled={!!menu.workspace.favorite} />,
