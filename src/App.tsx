@@ -49,6 +49,7 @@ import {
 import { HERMES_ENABLED_EVENT, isAgentVisible } from "./lib/agentVisibility";
 import { hermesGatewayId } from "./lib/hermesBinding";
 import { ThreadknotClient } from "./lib/ws";
+import { claimReply, readAloud } from "./lib/speech";
 import { bindTraceStore, traceDispatch } from "./lib/renderTrace";
 import { markUsed } from "./lib/recentUse";
 import {
@@ -1782,6 +1783,11 @@ function makeActions(
       await client.request("dictation.cancel", { recordingId });
     },
 
+    async transcribeClip(audio: string, mime: string) {
+      const { text } = await client.request("speech.transcribe", { audio, mime });
+      return text;
+    },
+
     refreshGitRepos,
 
     gitStatus(repoId: string) {
@@ -2499,9 +2505,42 @@ export default function App() {
       }
     };
 
+    // Read-aloud: the last assistant text of each thread's current turn,
+    // spoken when that turn completes in the thread this window is showing.
+    readAloud.attach((type, payload) => client.request(type, payload));
+    const replyText = new Map<string, string>();
+    const maybeReadAloud = (frame: EventFrame) => {
+      const { threadId, event } = frame;
+      if (event.kind === "turn_started") {
+        replyText.set(threadId, "");
+        return;
+      }
+      if (event.kind === "assistant_message") {
+        replyText.set(threadId, event.text);
+        return;
+      }
+      if (event.kind === "turn_aborted" || event.kind === "error") {
+        replyText.delete(threadId);
+        return;
+      }
+      if (event.kind !== "turn_completed" || frame.seq < 0) return;
+      const text = replyText.get(threadId) ?? "";
+      replyText.delete(threadId);
+      const s = stateRef.current;
+      if (!readAloud.enabled || !text.trim() || s.activeThreadId !== threadId) return;
+      // A live Voice Parlay session already speaks this thread's replies.
+      if (s.voice.frame?.sessionId) return;
+      // Reconnect catch-up replays old completions; only a fresh one is news.
+      if (frame.ts && Date.now() - Date.parse(frame.ts) > 120_000) return;
+      void claimReply(`${threadId}:${frame.seq}`).then((mine) => {
+        if (mine) void readAloud.speak(text, threadId);
+      });
+    };
+
     client.onStatus = (conn) => dispatch({ type: "conn", conn });
     client.onEvent = (frame) => {
       maybeNotify(frame, stateRef.current, dispatch, actionsRef.current);
+      maybeReadAloud(frame);
       const event: AgentEventAction = {
         type: "agentEvent",
         threadId: frame.threadId,
@@ -2875,6 +2914,8 @@ export default function App() {
       stopMobileResumeTracking?.();
       stopFocusTracking?.();
       stopSoloAdvert?.();
+      readAloud.attach(null);
+      readAloud.stop();
       client.dispose();
     };
   }, [client]);

@@ -4293,8 +4293,9 @@ function BrowserProfileSettings() {
   );
 }
 
-/** Local capture with either an on-device Whisper CLI or an explicitly
- * configured OpenAI-compatible transcription endpoint. Credentials stay
+/** Dictation transcriber: an on-device Whisper CLI, ElevenLabs Scribe (the
+ * Voice key), or an explicitly configured OpenAI-compatible endpoint. It also
+ * serves clips phones and browsers record themselves. Credentials stay
  * write-only and this screen is mounted only for the master connection. */
 function VoiceSettings() {
   const { actions } = useStore();
@@ -4370,8 +4371,9 @@ function VoiceSettings() {
     <div className="settings-block voice-settings">
       <div className="settings-label">voice dictation</div>
       <p className="voice-intro">
-        Threadknot records this machine&apos;s microphone with ffmpeg, then turns the
-        completed clip into text locally or through a compatible API.
+        The app on this machine records its microphone with ffmpeg; phones and
+        browsers record their own. Either way the finished clip is turned into
+        text here, locally or through ElevenLabs or a compatible API.
       </p>
 
       {!settings.captureAvailable && (
@@ -4393,6 +4395,13 @@ function VoiceSettings() {
           </button>
           <button
             type="button"
+            className={`settings-toggle ${provider === "elevenlabs" ? "on" : ""}`}
+            onClick={() => setProvider("elevenlabs")}
+          >
+            ElevenLabs
+          </button>
+          <button
+            type="button"
             className={`settings-toggle ${provider === "api" ? "on" : ""}`}
             onClick={() => setProvider("api")}
           >
@@ -4401,7 +4410,13 @@ function VoiceSettings() {
         </span>
       </div>
 
-      {provider === "local" ? (
+      {provider === "elevenlabs" ? (
+        <div className="voice-callout warn">
+          Recorded audio is uploaded to ElevenLabs and transcribed with Scribe, using
+          the API key from the voice output settings below. The key needs the Speech
+          to Text permission.
+        </div>
+      ) : provider === "local" ? (
         <div className={`voice-callout ${settings.localAvailable ? "good" : "bad"}`}>
           {settings.localAvailable
             ? "Local Whisper is ready. Audio never leaves this machine."

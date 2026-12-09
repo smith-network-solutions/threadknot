@@ -1769,6 +1769,8 @@ export interface ThreadknotActions {
   stopDictation: (recordingId: string) => Promise<string>;
   /** Drop the clip without transcribing it. */
   cancelDictation: (recordingId: string) => Promise<void>;
+  /** Transcribe a clip this client recorded itself (base64). Empty = nothing said. */
+  transcribeClip: (audio: string, mime: string) => Promise<string>;
   getVoiceSettings: () => Promise<import("../lib/protocol").VoiceOutputSettings>;
   saveVoiceSettings: (
     input: import("../lib/protocol").VoiceOutputSettingsInput,

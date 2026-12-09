@@ -39,6 +39,21 @@ fn api_error(status: reqwest::StatusCode, body: &str) -> anyhow::Error {
         })
         .unwrap_or_else(|| body.chars().take(200).collect());
     match (status.as_u16(), detail_status.as_deref()) {
+        // A restricted key is valid but lacks a scope. The message names it
+        // ("...missing the permission voices_read..."), so surface that
+        // rather than telling the owner their key is bad.
+        (_, Some("missing_permissions")) => {
+            let permission = message
+                .split("permission ")
+                .nth(1)
+                .and_then(|rest| rest.split_whitespace().next())
+                .unwrap_or("a required permission");
+            anyhow!(
+                "This ElevenLabs key is restricted and is missing {permission}. \
+                 Edit the key at elevenlabs.io → Developers → API Keys and allow \
+                 Text to Speech, Voices (read), Models (read) and User (read)"
+            )
+        }
         (401, _) | (_, Some("invalid_api_key")) => {
             anyhow!("ElevenLabs rejected the API key — open Settings → Voice to reconnect")
         }
@@ -279,6 +294,102 @@ pub async fn tts_stream(
     Ok(response)
 }
 
+/// ElevenLabs batch speech-to-text model used for dictation.
+pub const STT_MODEL: &str = "scribe_v2";
+/// Read-aloud audio goes to a browser's `decodeAudioData`, and MP3 is the one
+/// format every target decodes (Safari/WKWebView included).
+pub const READ_ALOUD_FORMAT: &str = "mp3_44100_128";
+/// One synthesized read-aloud chunk; a paragraph of MP3 is far below this.
+const MAX_AUDIO_BYTES: usize = 16 * 1024 * 1024;
+
+/// `POST /v1/speech-to-text`: transcribe one finished clip. `mime` is whatever
+/// recorded it (webm/opus from Chrome, mp4/aac from Safari, wav from ffmpeg);
+/// Scribe sniffs the container itself, the name only has to look plausible.
+pub async fn transcribe(api_key: &str, audio: Vec<u8>, mime: &str) -> Result<String> {
+    let ext = audio_extension(mime);
+    // Only the bare type: a `;codecs=` parameter is noise to the API.
+    let content_type = match ext {
+        "bin" => "application/octet-stream",
+        _ => mime.split(';').next().unwrap_or("").trim(),
+    };
+    let part = reqwest::multipart::Part::bytes(audio)
+        .file_name(format!("clip.{ext}"))
+        .mime_str(content_type)?;
+    let form = reqwest::multipart::Form::new()
+        .text("model_id", STT_MODEL)
+        // "(laughs)" and "(music)" are noise in a prompt.
+        .text("tag_audio_events", "false")
+        .part("file", part);
+    let response = http_client()
+        .post(format!("{BASE_URL}/v1/speech-to-text"))
+        .header("xi-api-key", api_key)
+        .multipart(form)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .context("could not reach ElevenLabs for transcription")?;
+    let status = response.status();
+    let body = response
+        .bytes()
+        .await
+        .context("could not read the ElevenLabs transcription")?;
+    anyhow::ensure!(
+        body.len() <= MAX_RESPONSE_BYTES,
+        "ElevenLabs transcription was too large"
+    );
+    let body = String::from_utf8_lossy(&body);
+    if !status.is_success() {
+        return Err(api_error(status, &body));
+    }
+    let value: Value =
+        serde_json::from_str(&body).context("ElevenLabs returned invalid JSON")?;
+    Ok(value
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string())
+}
+
+/// File extension ElevenLabs will accept for a recorder's MIME type.
+pub fn audio_extension(mime: &str) -> &'static str {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    match base {
+        "audio/webm" | "video/webm" => "webm",
+        "audio/ogg" | "application/ogg" => "ogg",
+        "audio/mp4" | "audio/x-m4a" | "audio/aac" | "video/mp4" => "m4a",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        _ => "bin",
+    }
+}
+
+/// Synthesize one read-aloud chunk to a complete MP3. Not streamed: the
+/// browser decodes whole buffers, and chunks are paragraph-sized, so the
+/// client pipelines chunk N+1 while chunk N plays instead.
+pub async fn synthesize_mp3(
+    api_key: &str,
+    voice_id: &str,
+    model_id: &str,
+    text: &str,
+    tuning: &super::VoiceTuning,
+) -> Result<Vec<u8>> {
+    let request = || tts_stream(api_key, voice_id, model_id, READ_ALOUD_FORMAT, text, tuning);
+    let response = match request().await {
+        Ok(r) => r,
+        Err(e) if e.to_string().contains("rate-limiting") => {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            request().await?
+        }
+        Err(e) => return Err(e),
+    };
+    let audio = response
+        .bytes()
+        .await
+        .context("could not read the ElevenLabs audio")?;
+    anyhow::ensure!(audio.len() <= MAX_AUDIO_BYTES, "ElevenLabs audio was too large");
+    Ok(audio.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -333,9 +444,22 @@ mod tests {
     }
 
     #[test]
+    fn recorder_mime_types_map_to_extensions() {
+        assert_eq!(audio_extension("audio/webm;codecs=opus"), "webm");
+        assert_eq!(audio_extension("audio/mp4"), "m4a");
+        assert_eq!(audio_extension("audio/wav"), "wav");
+        assert_eq!(audio_extension("application/x-nonsense"), "bin");
+    }
+
+    #[test]
     fn error_mapping_is_actionable() {
         let auth = api_error(reqwest::StatusCode::UNAUTHORIZED, "{}");
         assert!(auth.to_string().contains("rejected the API key"));
+        let scoped = api_error(
+            reqwest::StatusCode::UNAUTHORIZED,
+            r#"{"detail":{"status":"missing_permissions","message":"The API key you used is missing the permission voices_read to execute this operation."}}"#,
+        );
+        assert!(scoped.to_string().contains("missing voices_read"));
         let quota = api_error(
             reqwest::StatusCode::PAYMENT_REQUIRED,
             r#"{"detail":{"status":"quota_exceeded","message":"x"}}"#,

@@ -8700,6 +8700,26 @@ span.title-agent-mark { width: 16px; height: 16px; }
   .voice-btn.live { animation: none; }
 }
 
+/* Read-aloud: brass when on, pulsing while a reply is being spoken. */
+.read-aloud-btn.on,
+.read-aloud-btn.on:not(:disabled):hover {
+  color: var(--brass);
+  border-color: color-mix(in srgb, var(--brass) 45%, transparent);
+}
+.read-aloud-btn.speaking {
+  background: color-mix(in srgb, var(--brass) 12%, transparent);
+  animation: read-aloud-live 1.6s ease-in-out infinite;
+}
+
+@keyframes read-aloud-live {
+  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brass) 35%, transparent); }
+  50% { box-shadow: 0 0 0 4px transparent; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .read-aloud-btn.speaking { animation: none; }
+}
+
 /* attachment thumbnails above the textarea */
 .composer-attachments {
   display: flex;
