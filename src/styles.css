@@ -8720,6 +8720,64 @@ span.title-agent-mark { width: 16px; height: 16px; }
   .read-aloud-btn.speaking { animation: none; }
 }
 
+/* Phone widths: read-aloud and the mic added two buttons to a row that was
+   already full, and the Mode / Access pills can't shrink, so "Full" slid under
+   the context ring. The pills drop to their icons (hammer, shield) there; the
+   menus they open still name every choice. */
+@media (max-width: 480px) {
+  .composer-left .pill-trigger.labeled .pill-trigger-label { display: none; }
+  .composer-left .pill-trigger.labeled { padding: 0 6px; }
+}
+
+/* Per-reply play button in the turn footer, plus the speed chip. */
+.turn-play-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.turn-play {
+  width: 24px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  color: var(--faint);
+  transition: color 0.12s, background 0.12s;
+}
+.turn-play:hover,
+.turn-play:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  outline: none;
+}
+.turn-play.playing { color: var(--brass); }
+.read-rate {
+  min-width: 34px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--brass);
+  border: 1px solid color-mix(in srgb, var(--brass) 40%, transparent);
+  background: color-mix(in srgb, var(--brass) 8%, transparent);
+}
+.read-rate:hover { background: color-mix(in srgb, var(--brass) 16%, transparent); }
+.read-rate.composer-rate {
+  flex: none;
+  height: 36px;
+  min-width: 44px;
+  border-radius: 11px;
+  font-size: 12px;
+}
+@media (pointer: coarse) {
+  /* Thumb-sized on phones. */
+  .turn-play { width: 32px; height: 30px; }
+  .read-rate { height: 30px; min-width: 42px; font-size: 12px; }
+}
+
 /* attachment thumbnails above the textarea */
 .composer-attachments {
   display: flex;

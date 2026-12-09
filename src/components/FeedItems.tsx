@@ -37,9 +37,13 @@ import {
   DownloadIcon,
   PopoutIcon,
   ShieldIcon,
+  SpeakerIcon,
+  StopIcon,
   ToolGlyph,
   XIcon,
 } from "./icons";
+import { readAloud, speechKey, useReadAloud } from "../lib/speech";
+import { ReadAloudRate } from "./ReadAloudRate";
 import {
   ArtifactPreview,
   artifactKind,
@@ -68,6 +72,8 @@ export interface FeedRenderContext {
   actions: FeedActions;
   onReply: (target: ReplyTarget) => void;
   onOpenFile: (path: string) => void;
+  /** The server can synthesize speech: show play buttons on replies. */
+  canSpeak?: boolean;
 }
 
 /** The provider identity badge on every assistant message. */
@@ -611,7 +617,40 @@ function ApprovalDetail({ kind, detail }: { kind: string; detail: string }) {
 
 // ---- turn divider / notes ----------------------------------------------
 
-function TurnDivider({ item }: { item: Extract<FeedItem, { type: "turn_end" }> }) {
+/** Play/stop for one reply, in its turn footer. Reads the turn's final
+ *  assistant message, the same text auto read-aloud speaks. */
+function ReplyPlayButton({ text, threadId }: { text: string; threadId: string }) {
+  const { playing } = useReadAloud();
+  const active = playing === speechKey(threadId, text);
+  return (
+    <span className="turn-play-group">
+      <button
+        type="button"
+        className={`turn-play${active ? " playing" : ""}`}
+        title={active ? "Stop reading" : "Read this reply aloud"}
+        aria-label={active ? "Stop reading" : "Read this reply aloud"}
+        aria-pressed={active}
+        onClick={(e) => {
+          e.stopPropagation();
+          readAloud.toggleReply(text, threadId);
+        }}
+      >
+        {active ? <StopIcon size={12} /> : <SpeakerIcon size={13} />}
+      </button>
+      {active && <ReadAloudRate />}
+    </span>
+  );
+}
+
+function TurnDivider({
+  item,
+  replyText,
+  render,
+}: {
+  item: Extract<FeedItem, { type: "turn_end" }>;
+  replyText?: string;
+  render: FeedRenderContext;
+}) {
   const u = item.usage;
   const metrics: { key: string; label: string; value: string; icon: ReactNode }[] = [];
   if (item.durationMs != null) {
@@ -667,8 +706,11 @@ function TurnDivider({ item }: { item: Extract<FeedItem, { type: "turn_end" }> }
       });
     }
   }
+  const playable = !!render.canSpeak && !!render.threadId && !!replyText?.trim();
+  if (metrics.length === 0 && !playable) return null;
   return (
     <div className={`turn-divider stats-only${item.aborted ? " aborted" : ""}`}>
+      {playable && <ReplyPlayButton text={replyText!} threadId={render.threadId!} />}
       {metrics.length > 0 && (
         <span className="turn-meta" aria-label="Turn details">
           {metrics.map((metric) => (
@@ -681,6 +723,22 @@ function TurnDivider({ item }: { item: Extract<FeedItem, { type: "turn_end" }> }
       )}
     </div>
   );
+}
+
+/** Each turn footer's reply text: the last assistant message before it.
+ *  One forward pass, keyed by the turn_end item id. */
+export function replyTextsForFeed(feed: FeedItem[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  let last = "";
+  for (const item of feed) {
+    if (item.type === "assistant" && !item.streaming && item.text.trim()) last = item.text;
+    else if (item.type === "user" && !item.midTurn && !item.injected) last = "";
+    else if (item.type === "turn_end") {
+      if (last) out[item.id] = last;
+      last = "";
+    }
+  }
+  return out;
 }
 
 /** Calculate thought time for the first assistant item in each turn in one
@@ -915,10 +973,13 @@ export const FeedItemView = memo(function FeedItemView({
   item,
   render,
   thoughtTime,
+  replyText,
 }: {
   item: FeedItem;
   render: FeedRenderContext;
   thoughtTime?: string;
+  /** turn_end only: the reply its play button reads. */
+  replyText?: string;
 }) {
   switch (item.type) {
     case "user":
@@ -974,7 +1035,7 @@ export const FeedItemView = memo(function FeedItemView({
         />
       );
     case "turn_end":
-      return <TurnDivider item={item} />;
+      return <TurnDivider item={item} replyText={replyText} render={render} />;
     case "context_usage":
       return null;
     case "turn":

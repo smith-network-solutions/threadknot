@@ -58,6 +58,7 @@ import { hermesPresence } from "./HermesPresence";
 import { hermesDormant, hermesGatewayId } from "../lib/hermesBinding";
 import { getSidebarView, subscribeSidebarView } from "../lib/sidebarView";
 import { BrowserRecorder, browserRecordingBlocker, readAloud, useReadAloud } from "../lib/speech";
+import { ReadAloudRate } from "./ReadAloudRate";
 
 // Attachment limits — 8 files, 25 MB each. A full-size phone photo clears
 // 10 MB on its own, which is what the old limit kept bouncing.
@@ -1908,6 +1909,7 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
                 onCompact={() => void runCompact()}
               />
             )}
+            {readAloudState.speaking && <ReadAloudRate className="composer-rate" />}
             {showReadAloud && (
               <button
                 type="button"
