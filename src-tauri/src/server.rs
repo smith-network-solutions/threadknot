@@ -2464,6 +2464,7 @@ fn required_capability(kind: &str) -> Option<Capability> {
         || kind.starts_with("bosun.")
         || kind.starts_with("inbox.")
         || kind.starts_with("archive.")
+        || kind.starts_with("speech.")
         || kind == "approval.respond"
         || kind == "question.respond"
     {
@@ -2866,7 +2867,15 @@ pub async fn handle_request(
                 "meshVersion": crate::device::MESH_VERSION,
                 // Whether the composer's mic button can do anything here, and
                 // why not when it can't.
-                "dictation": state.dictation.capability(principal.is_owner()),
+                "dictation": state.dictation.capability(principal.is_owner(), state.voice.has_api_key()),
+                // Dictation/read-aloud for a client that brings its own mic and
+                // speakers (phone, mobile app, browser). Not owner-only: it
+                // never touches this machine's devices.
+                "speech": if principal.require(Capability::Threads).is_ok() {
+                    crate::voice::speech::capability(state)
+                } else {
+                    json!({ "transcribe": false, "speak": false })
+                },
                 // Whether the Voice Parlay button can do anything here —
                 // like dictation, the session runs this machine's mic and
                 // speakers, so only the owner on that machine gets it.
@@ -4736,6 +4745,11 @@ pub async fn handle_request(
             state.dictation.cancel(field(&p, "recordingId")?).await;
             Ok(json!({}))
         }
+        // The client's own mic and speakers: never this machine's devices,
+        // so any principal with the threads grant (checked centrally) may use
+        // them. Spends this machine's ElevenLabs credits, like a turn spends
+        // its agent subscription.
+        k if k.starts_with("speech.") => crate::voice::speech::handle(state, k, &p).await,
         // Voice Parlay drives this machine's mic and speakers, so like
         // dictation it is never peer routed and never available to a paired
         // device's credential.

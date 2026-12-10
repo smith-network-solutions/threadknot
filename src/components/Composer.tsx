@@ -39,6 +39,7 @@ import {
   GlobeIcon,
   HammerIcon,
   MicIcon,
+  SpeakerIcon,
   VoiceWaveIcon,
   PaperclipIcon,
   PencilIcon,
@@ -67,6 +68,8 @@ import { ContextMeter, isRenderableUsage } from "./ContextMeter";
 import { hermesPresence } from "./HermesPresence";
 import { hermesDormant, hermesGatewayId } from "../lib/hermesBinding";
 import { getSidebarView, subscribeSidebarView } from "../lib/sidebarView";
+import { BrowserRecorder, browserRecordingBlocker, readAloud, useReadAloud } from "../lib/speech";
+import { ReadAloudRate } from "./ReadAloudRate";
 
 // Attachment limits — 8 files, 25 MB each. A full-size phone photo clears
 // 10 MB on its own, which is what the old limit kept bouncing.
@@ -873,6 +876,19 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
 
   // Absent on servers built before dictation existed, which hides the button.
   const dictation = state.hello?.dictation;
+  // Two ways to dictate. A browser (phone, mobile app, desktop browser)
+  // records its OWN mic and uploads the clip. The Tauri shell can't record
+  // (WebKitGTK has no getUserMedia), so it has the server record this
+  // machine's mic with ffmpeg. Outside Tauri the server path is never used:
+  // from a phone it would record the desktop's microphone.
+  const speech = state.hello?.speech;
+  const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  const browserBlocker = useMemo(() => browserRecordingBlocker(), []);
+  const browserDictation = !inTauri && !!speech?.transcribe;
+  const serverDictation = inTauri && !!dictation?.available;
+  const showMic = browserDictation || serverDictation;
+  const readAloudState = useReadAloud();
+  const showReadAloud = !!speech?.speak || readAloudState.enabled;
   // Voice Parlay: absent on older servers; hidden on drafts (a session needs
   // a real thread to talk to).
   const voice = state.hello?.voice;
@@ -898,6 +914,13 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
   const taWidthRef = useRef(0);
   const fileRef = useRef<HTMLInputElement>(null);
   const recordingRef = useRef<string | null>(null);
+  const browserTakeRef = useRef<BrowserRecorder | null>(null);
+
+  // Phones have no hover tooltips, so a read-aloud failure goes in the same
+  // error line the mic uses.
+  useEffect(() => {
+    if (readAloudState.error) setAttachError(`Read-aloud: ${readAloudState.error}`);
+  }, [readAloudState.error]);
 
   // ---- live dictation -------------------------------------------------------
   // Words arrive over the socket while the user may be typing in the same
@@ -1145,6 +1168,8 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
       const id = recordingRef.current;
       recordingRef.current = null;
       if (id) void actions.cancelDictation(id).catch(() => undefined);
+      browserTakeRef.current?.cancel();
+      browserTakeRef.current = null;
     },
     [],
   );
@@ -1416,14 +1441,26 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
 
   async function startDictating() {
     setAttachError(null);
+    if (browserDictation && browserBlocker) {
+      setAttachError(browserBlocker);
+      return;
+    }
+    // Reply audio would be picked up by the mic and transcribed.
+    readAloud.stop();
     setMic("starting");
     startingRef.current = true;
     earlyFramesRef.current = [];
     lastFinalRef.current = -1;
     try {
-      const id = await actions.startDictation();
-      recordingRef.current = id;
-      liveIdRef.current = id;
+      if (browserDictation) {
+        // This device's own mic: no live frames. The whole transcript lands
+        // in the region below as one settled sentence when the take stops.
+        browserTakeRef.current = await BrowserRecorder.start();
+      } else {
+        const id = await actions.startDictation();
+        recordingRef.current = id;
+        liveIdRef.current = id;
+      }
       // The words go in at the caret. A box that was never clicked reports its
       // caret at 0, which is not a place anyone chose: append there instead.
       const ta = taRef.current;
@@ -1438,6 +1475,7 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
       early.forEach(handleLiveFrame);
     } catch (e) {
       recordingRef.current = null;
+      browserTakeRef.current = null;
       endLive(false);
       setMic("idle");
       setAttachError(e instanceof Error ? e.message : String(e));
@@ -1446,10 +1484,20 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
 
   async function stopDictating() {
     const id = recordingRef.current;
-    if (!id) return;
+    const take = browserTakeRef.current;
+    if (!id && !take) return;
     recordingRef.current = null;
+    browserTakeRef.current = null;
     setMic("transcribing");
     try {
+      if (take) {
+        const clip = await take.stop();
+        const spoken = clip ? await actions.transcribeClip(clip.base64, clip.mime) : "";
+        if (spoken) applySpoken(spoken, true);
+        else setAttachError("Didn't catch that. Nothing was said.");
+        return;
+      }
+      if (!id) return;
       const heard = await actions.stopDictationLive(id);
       // The answer and the last live frames travel separately, so settle any
       // sentence whose final frame has not landed. A server older than live
@@ -1472,9 +1520,25 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
   function cancelDictating() {
     const id = recordingRef.current;
     recordingRef.current = null;
+    browserTakeRef.current?.cancel();
+    browserTakeRef.current = null;
     endLive(true);
     setMic("idle");
     if (id) void actions.cancelDictation(id).catch(() => undefined);
+  }
+
+  /** Tap while a reply is playing stops it; otherwise flips the mode. This
+   *  tap is also the gesture that lets phones play audio later. */
+  function toggleReadAloud() {
+    if (readAloudState.speaking) {
+      readAloud.stop();
+      return;
+    }
+    if (!readAloudState.enabled && !speech?.speak) {
+      setAttachError(speech?.speakHint ?? "Read-aloud isn't set up on this server");
+      return;
+    }
+    readAloud.setEnabled(!readAloudState.enabled);
   }
 
   // "/btw note" is muscle memory from Claude Code for mid-turn context; accept
@@ -2179,7 +2243,28 @@ export const Composer = memo(function Composer({ thread, quickMode, replyTo, onC
                 onCompact={() => void runCompact()}
               />
             )}
-            {dictation?.available && (
+            {readAloudState.speaking && <ReadAloudRate className="composer-rate" />}
+            {showReadAloud && (
+              <button
+                type="button"
+                className={`mic-btn read-aloud-btn${readAloudState.enabled ? " on" : ""}${readAloudState.speaking ? " speaking" : ""}`}
+                aria-pressed={readAloudState.enabled}
+                aria-label="Read replies aloud"
+                title={
+                  readAloudState.speaking
+                    ? "Reading the reply aloud. Tap to stop"
+                    : readAloudState.error
+                      ? `Read-aloud failed: ${readAloudState.error}`
+                      : readAloudState.enabled
+                        ? "Read-aloud is on: replies are spoken on this device. Tap to turn off"
+                        : "Read replies aloud on this device"
+                }
+                onClick={toggleReadAloud}
+              >
+                <SpeakerIcon size={18} />
+              </button>
+            )}
+            {showMic && (
               <button
                 type="button"
                 className={`mic-btn${mic === "recording" ? " recording" : micBusy ? " working" : ""}`}

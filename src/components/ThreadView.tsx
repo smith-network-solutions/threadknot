@@ -33,7 +33,7 @@ import {
   useFeedStore,
 } from "../state/store";
 import { useAvatarHoverPreview } from "./AvatarHoverPreview";
-import { FeedItemView, thoughtTimesForFeed, type FeedRenderContext } from "./FeedItems";
+import { FeedItemView, replyTextsForFeed, thoughtTimesForFeed, type FeedRenderContext } from "./FeedItems";
 import { ParleyRoundSplash, ReviewDialog, ReviewMenu, useReviewBlock } from "./ReviewMenu";
 import { AgentHud } from "./AgentHud";
 import { activeSubagents } from "../state/feed";
@@ -130,6 +130,7 @@ const FeedFindItem = memo(function FeedFindItem({
   itemRef,
   render,
   thoughtTime,
+  replyText,
 }: {
   item: FeedItem;
   matched: boolean;
@@ -137,13 +138,14 @@ const FeedFindItem = memo(function FeedFindItem({
   itemRef: (node: HTMLDivElement | null) => void;
   render: FeedRenderContext;
   thoughtTime?: string;
+  replyText?: string;
 }) {
   return (
     <div
       ref={itemRef}
       className={`feed-find-item${matched ? " is-match" : ""}${current ? " is-current" : ""}`}
     >
-      <FeedItemView item={item} render={render} thoughtTime={thoughtTime} />
+      <FeedItemView item={item} render={render} thoughtTime={thoughtTime} replyText={replyText} />
     </div>
   );
 });
@@ -877,6 +879,7 @@ export function ThreadView() {
     feed: FeedItem[];
     subagents: ReturnType<typeof activeSubagents>;
     thoughtTimes: Record<string, string>;
+    replyTexts: Record<string, string>;
   } | null>(null);
   const feedDerived = useMemo(() => {
     const previous = feedDerivedRef.current;
@@ -889,6 +892,7 @@ export function ThreadView() {
       feed: state.feed,
       subagents: activeSubagents(state.feed),
       thoughtTimes: thoughtTimesForFeed(state.feed),
+      replyTexts: replyTextsForFeed(state.feed),
     };
     feedDerivedRef.current = next;
     return next;
@@ -900,6 +904,7 @@ export function ThreadView() {
     [thread?.participants, thread?.agent, thread?.settings],
   );
   const thoughtTimes = feedDerived.thoughtTimes;
+  const replyTexts = feedDerived.replyTexts;
   const selectReply = useCallback((target: ReplyTarget) => {
     setReplyTo(target);
   }, []);
@@ -924,6 +929,7 @@ export function ThreadView() {
       actions,
       onReply: selectReply,
       onOpenFile: openFile,
+      canSpeak: !!state.hello?.speech?.speak,
     }),
     [
       loadedFeedId,
@@ -936,6 +942,7 @@ export function ThreadView() {
       actions,
       selectReply,
       openFile,
+      state.hello?.speech?.speak,
     ],
   );
 
@@ -1608,6 +1615,7 @@ export function ThreadView() {
                 itemRef={findItemRef(item.id)}
                 render={feedRender}
                 thoughtTime={thoughtTimes[item.id]}
+                replyText={replyTexts[item.id]}
               />
             );
           })}

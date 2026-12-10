@@ -11,8 +11,13 @@
 //! words are pushed to the composer while the user is still talking (see
 //! `live.rs`). Local transcription goes through the warm faster-whisper sidecar
 //! that voice sessions use, falling back to the per-clip `whisper` CLI where
-//! the sidecar cannot run. An explicitly configured OpenAI-compatible API is
-//! the other provider.
+//! the sidecar cannot run. ElevenLabs Scribe (reusing the Voice key) and an
+//! explicitly configured OpenAI-compatible API are the other providers.
+//!
+//! Browsers that *can* record (a phone, a desktop browser over https) record
+//! their own mic instead and upload the finished clip: `transcribe_upload`.
+//! That path never touches this machine's microphone, so it is open to any
+//! principal allowed to drive chats, not just the owner.
 //!
 //! There is one microphone, so there is one recording slot. Starting a second
 //! recording discards the first rather than fighting over the device.
@@ -27,6 +32,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
+
+/// Ceiling on an uploaded browser clip. Two minutes of Opus is well under a
+/// megabyte and Safari's AAC a few; this only stops abuse.
+pub const MAX_UPLOAD_BYTES: usize = 25 * 1024 * 1024;
 
 pub use live::Outcome;
 
@@ -62,6 +71,8 @@ enum Provider {
     #[default]
     Local,
     Api,
+    /// ElevenLabs Scribe, authenticated with the Voice settings' key.
+    ElevenLabs,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -397,13 +408,22 @@ impl Dictation {
         })
     }
 
-    fn unavailable_reason(&self) -> Option<String> {
+    fn unavailable_reason(&self, eleven_ready: bool) -> Option<String> {
         if let Some(hint) = missing_capture_tool() {
             return Some(hint);
         }
+        self.transcriber_unavailable(eleven_ready)
+    }
+
+    /// Why the selected transcriber can't run, ignoring how audio is captured.
+    fn transcriber_unavailable(&self, eleven_ready: bool) -> Option<String> {
         let config = self.config.lock().unwrap();
         match config.provider {
             Provider::Local => missing_local_transcriber(),
+            Provider::ElevenLabs if !eleven_ready => {
+                Some("Add an ElevenLabs API key in Settings → Voice to transcribe with it".into())
+            }
+            Provider::ElevenLabs => None,
             Provider::Api if config.api_key.trim().is_empty() => {
                 Some("Add a transcription API key in Settings → Voice".into())
             }
@@ -448,17 +468,28 @@ impl Dictation {
 
     /// `{ available, hint }` for hello. Paired clients never get to activate
     /// this machine's microphone, even when a remote transcriber is selected.
-    pub fn capability(&self, master: bool) -> serde_json::Value {
+    pub fn capability(&self, master: bool, eleven_ready: bool) -> serde_json::Value {
         if !master {
             return serde_json::json!({
                 "available": false,
                 "hint": "Dictation records this machine's mic, so it only runs from the app on that machine",
             });
         }
-        match self.unavailable_reason() {
+        match self.unavailable_reason(eleven_ready) {
             None => serde_json::json!({ "available": true }),
             Some(hint) => serde_json::json!({ "available": false, "hint": hint }),
         }
+    }
+
+    /// Why an uploaded browser clip can't be transcribed, or `None` when it
+    /// can. ElevenLabs takes the browser's container as-is; the other
+    /// providers want 16 kHz WAV, so they need ffmpeg to convert it.
+    pub fn upload_unavailable(&self, eleven_ready: bool) -> Option<String> {
+        let provider = self.config.lock().unwrap().provider;
+        if provider != Provider::ElevenLabs && tool("ffmpeg").is_err() {
+            return Some("ffmpeg is not installed — it converts recorded audio for Whisper".into());
+        }
+        self.transcriber_unavailable(eleven_ready)
     }
 
     /// Public, secret-free settings for the Voice screen.
@@ -490,6 +521,7 @@ impl Dictation {
         let provider = match provider {
             "local" => Provider::Local,
             "api" => Provider::Api,
+            "elevenlabs" => Provider::ElevenLabs,
             _ => anyhow::bail!("unknown dictation provider"),
         };
         let base_url = base_url.trim().trim_end_matches('/').to_string();
@@ -539,7 +571,7 @@ impl Dictation {
         voice: Arc<crate::voice::Voice>,
         hub: Arc<crate::agents::Hub>,
     ) -> Result<String> {
-        if let Some(hint) = self.unavailable_reason() {
+        if let Some(hint) = self.unavailable_reason(voice.has_api_key()) {
             return Err(anyhow!(hint));
         }
         // Whatever was running is stale the moment a new capture is asked for.
@@ -586,6 +618,72 @@ impl Dictation {
             .map_err(|e| anyhow!("dictation stopped unexpectedly: {e}"))?
     }
 
+    /// Transcribe a clip a browser recorded with its own microphone. Empty
+    /// text means nothing was said.
+    pub async fn transcribe_upload(
+        &self,
+        voice: &crate::voice::Voice,
+        audio: Vec<u8>,
+        mime: &str,
+    ) -> Result<String> {
+        anyhow::ensure!(!audio.is_empty(), "the recording was empty");
+        anyhow::ensure!(audio.len() <= MAX_UPLOAD_BYTES, "the recording is too long");
+        let key = voice.api_key();
+        if let Some(hint) = self.upload_unavailable(key.is_some()) {
+            return Err(anyhow!(hint));
+        }
+        let config = self.config.lock().unwrap().clone();
+        if config.provider == Provider::ElevenLabs {
+            let key = key.ok_or_else(|| anyhow!("No ElevenLabs API key saved"))?;
+            let text = crate::voice::eleven::transcribe(&key, audio, mime).await?;
+            return Ok(collapse_whitespace(&text));
+        }
+
+        // Whisper paths: normalize whatever the browser produced to the
+        // 16 kHz mono WAV they expect.
+        let id = crate::protocol::new_id();
+        let dir = std::env::temp_dir().join(format!("threadknot-dictation-{id}"));
+        std::fs::create_dir_all(&dir).context("could not create the dictation scratch dir")?;
+        let result = async {
+            let input = dir.join(format!(
+                "upload.{}",
+                crate::voice::eleven::audio_extension(mime)
+            ));
+            tokio::fs::write(&input, &audio)
+                .await
+                .context("could not save the recording")?;
+            let wav = dir.join("clip.wav");
+            let mut cmd = Command::new(tool("ffmpeg")?);
+            cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+                .arg(&input)
+                .args(["-ac", "1", "-ar", "16000"])
+                .arg(&wav)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+            crate::agents::no_console(&mut cmd);
+            let output = cmd.output().await.context("could not run ffmpeg")?;
+            anyhow::ensure!(
+                output.status.success() && wav.exists(),
+                "could not read the recording: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+            match config.provider {
+                // The same warm model live dictation uses.
+                Provider::Local => {
+                    let opts = crate::voice::stt::TranscribeOpts::default();
+                    crate::voice::session::transcribe_shared(voice, &wav, &opts, &|_: &str| {})
+                        .await
+                }
+                Provider::Api => transcribe_api(&wav, &config).await,
+                Provider::ElevenLabs => unreachable!("handled above"),
+            }
+        }
+        .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        result
+    }
+
     /// Throw the recording away without transcribing what is left of it.
     pub async fn cancel(&self, id: &str) {
         if let Some(active) = self.take(id) {
@@ -620,6 +718,12 @@ impl Dictation {
             a.cancel.cancel();
         }
     }
+}
+
+/// Scribe doesn't invent filler on silence the way Whisper does, so its text
+/// only needs whitespace normalized — `clean` would drop a real "thank you".
+pub(crate) fn collapse_whitespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Run Whisper over the clip and return what it heard.

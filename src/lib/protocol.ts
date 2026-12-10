@@ -642,6 +642,21 @@ export interface HelloData {
   dictation?: DictationCapability;
   /** Whether the Voice Parlay button can run here; absent on old servers. */
   voice?: VoiceCapability;
+  /** Dictation/read-aloud for a client using its OWN mic and speakers;
+   *  absent on old servers. */
+  speech?: SpeechCapability;
+}
+
+/** What the server can do for a client that records and plays audio itself
+ *  (phone, mobile app, any browser). Unlike `dictation`/`voice`, not
+ *  owner-only: it never touches the serving machine's devices. */
+export interface SpeechCapability {
+  /** An uploaded clip can be turned into text. */
+  transcribe: boolean;
+  transcribeHint?: string | null;
+  /** Reply text can be turned into audio (ElevenLabs key + voice chosen). */
+  speak: boolean;
+  speakHint?: string | null;
 }
 
 /** Why voice dictation can or can't run against this server. */
@@ -651,7 +666,7 @@ export interface DictationCapability {
   hint?: string;
 }
 
-export type DictationProvider = "local" | "api";
+export type DictationProvider = "local" | "api" | "elevenlabs";
 
 /** Secret-free server settings. The stored API key is exposed only as a bool. */
 export interface DictationSettings {
@@ -2561,6 +2576,15 @@ export interface RequestMap {
     data: { text: string; segments?: string[] };
   };
   "dictation.cancel": { payload: { recordingId: string }; data: Record<string, never> };
+  /** Transcribe a clip the CLIENT recorded (base64). Empty `text` = nothing said. */
+  "speech.transcribe": { payload: { audio: string; mime: string }; data: { text: string } };
+  /** Sanitize a reply into speakable chunks for read-aloud. */
+  "speech.plan": { payload: { text: string }; data: { chunks: string[] } };
+  /** One chunk of speech as base64 MP3, for the client to play. */
+  "speech.synthesize": {
+    payload: { text: string; threadId?: string };
+    data: { audio: string; mime: string };
+  };
   /** Voice Parlay — this machine's mic and speakers; never peer routed. */
   "voice.settings.get": { payload: Record<string, never>; data: VoiceOutputSettings };
   "voice.settings.save": { payload: VoiceOutputSettingsInput; data: VoiceOutputSettings };

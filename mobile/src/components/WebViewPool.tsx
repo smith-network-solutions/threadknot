@@ -365,6 +365,16 @@ export const WebViewPool = React.forwardRef<PoolHandle, Props>(function WebViewP
               // tapping the conversation dismisses the keyboard.
               hideKeyboardAccessoryView
               allowsInlineMediaPlayback
+              // Dictation: the page records this phone's mic with
+              // getUserMedia. iOS asks once per app (NSMicrophoneUsageDescription)
+              // instead of on every tap; Android requests RECORD_AUDIO at
+              // runtime when the page first asks. Only our own server's page is
+              // auto-granted. Anything else still prompts.
+              mediaCapturePermissionGrantType="grantIfSameHostElsePrompt"
+              // Read-aloud: replies play when they arrive, with no tap. The web
+              // side unlocks its AudioContext on the toggle tap; this keeps
+              // the WebView itself from vetoing playback.
+              mediaPlaybackRequiresUserAction={false}
               contentInsetAdjustmentBehavior="never"
               style={{ flex: 1, backgroundColor: '#0b0d12' }}
               startInLoadingState

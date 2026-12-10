@@ -181,6 +181,15 @@ pub(super) async fn run(
                             .await
                         }
                         Provider::Api => super::transcribe_api(&wav, &config).await,
+                        Provider::ElevenLabs => {
+                            let key = voice
+                                .api_key()
+                                .ok_or_else(|| anyhow!("No ElevenLabs API key saved"))?;
+                            let audio = tokio::fs::read(&wav).await?;
+                            crate::voice::eleven::transcribe(&key, audio, "audio/wav")
+                                .await
+                                .map(|t| super::collapse_whitespace(&t))
+                        }
                     }
                 }
                 .await;

@@ -147,19 +147,6 @@
     padding: 20px 28px 0 24px;
     pointer-events: none;
   }
-  :root[data-theme="alcove"] .thread-head:not(.task-head)::before {
-    content: "";
-    position: absolute;
-    z-index: -1;
-    inset: 0 0 auto;
-    height: 92px;
-    pointer-events: none;
-    background: linear-gradient(to bottom, rgba(242, 242, 242, 0.9), rgba(242, 242, 242, 0.5) 56%, transparent);
-    -webkit-backdrop-filter: blur(11px);
-    backdrop-filter: blur(11px);
-    -webkit-mask-image: linear-gradient(to bottom, #000 0 55%, transparent);
-    mask-image: linear-gradient(to bottom, #000 0 55%, transparent);
-  }
   :root[data-theme="alcove"] .thread-head:not(.task-head) > *,
   :root[data-theme="alcove"] .thread-head:not(.task-head) .head-tab-menu { pointer-events: auto; }
 
@@ -195,8 +182,12 @@
     gap: 6px;
     overflow: visible;
     border-radius: var(--alc-r-pill);
-    background: #fff;
-    box-shadow: var(--alc-halo);
+    /* The composer card's frost: the same 66% white over the same blur, with
+       the glass rim, so the two floating pieces read as one material. */
+    background: rgba(255, 255, 255, 0.66);
+    -webkit-backdrop-filter: var(--alc-blur);
+    backdrop-filter: var(--alc-blur);
+    box-shadow: var(--alc-rim), var(--alc-halo);
     font-size: 12.5px;
     line-height: 1;
   }

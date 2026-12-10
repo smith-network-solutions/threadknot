@@ -17,6 +17,7 @@
         "NSLocalNetworkUsageDescription": "Threadknot connects to your Threadknot servers over your local network.",
         "NSPhotoLibraryUsageDescription": "Threadknot lets you attach photos and files from your library to send to an agent.",
         "NSCameraUsageDescription": "Threadknot uses the camera to scan the pairing QR code shown by the desktop app, and to attach photos you take to send to an agent.",
+        "NSMicrophoneUsageDescription": "Threadknot uses the microphone when you tap the mic button, to dictate a message to an agent.",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoadsInWebContent": true,
           "NSAllowsLocalNetworking": true
@@ -35,7 +36,9 @@
       "permissions": [
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT",
-        "android.permission.CAMERA"
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.MODIFY_AUDIO_SETTINGS"
       ]
     },
     "web": {

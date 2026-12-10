@@ -21,6 +21,7 @@ pub mod chunker;
 pub mod eleven;
 pub mod playback;
 pub mod session;
+pub mod speech;
 pub mod stt;
 
 /// How much the agent is asked to say out loud.
