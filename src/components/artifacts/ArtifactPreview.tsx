@@ -421,6 +421,64 @@ function ZoomableMedia({
   );
 }
 
+// WebKit lays out every wrapped line even when the card clips it to 290px.
+// Embedded media in HTML can put millions of characters on a single line.
+const INLINE_BYTES = 4096;
+
+async function readInlineText(response: Response): Promise<string> {
+  // Older proxies may ignore Range. Bound the stream here too, before decoding.
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const bytes = new Uint8Array(INLINE_BYTES);
+  let used = 0;
+  const decoder = new TextDecoder();
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return decoder.decode(bytes.subarray(0, used));
+    const remaining = INLINE_BYTES - used;
+    bytes.set(value.subarray(0, remaining), used);
+    if (value.length > remaining) {
+      void reader.cancel().catch(() => undefined);
+      // Leave an incomplete UTF-8 character at the boundary out of the preview.
+      return decoder.decode(bytes, { stream: true }) + "…";
+    }
+    used += value.length;
+  }
+}
+
+function TextPreview({ url, mode, markdown }: {
+  url: string;
+  mode: "inline" | "full";
+  markdown: boolean;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const inline = mode === "inline";
+    fetch(url, {
+      signal: controller.signal,
+      // Inclusive end requests one extra byte to detect truncation.
+      headers: inline ? { Range: `bytes=0-${INLINE_BYTES}` } : undefined,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return inline ? readInlineText(response) : response.text();
+      })
+      .then((contents) => { if (!controller.signal.aborted) setText(contents); })
+      .catch((reason) => { if (!controller.signal.aborted) setError(String(reason?.message ?? reason)); });
+    return () => controller.abort();
+  }, [url, mode]);
+
+  if (error) return <div className="artifact-preview-status is-error">{error}</div>;
+  if (text == null) return <div className="artifact-preview-status">Loading preview…</div>;
+  if (markdown) {
+    return <div className={`artifact-preview-markdown mode-${mode}`}><Markdown text={text} /></div>;
+  }
+  return <pre className={`artifact-preview-text mode-${mode}`}>{text}</pre>;
+}
+
 /** The actual artifact surface shared by chat previews, the chat lightbox, and
  * the Artifacts pane. Office formats cannot be rendered faithfully by a webview
  * without uploading them to a third party, so they get a private, local
@@ -435,22 +493,6 @@ export function ArtifactPreview({
   mode: "inline" | "full";
 }) {
   const kind = artifactKind(artifact);
-  const [text, setText] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const needsText = kind === "markdown" || (kind === "html" && mode === "inline") || kind === "text";
-
-  useEffect(() => {
-    if (!url || !needsText) return;
-    let cancelled = false;
-    setText(null);
-    setError(null);
-    fetch(url)
-      .then((response) => response.ok ? response.text() : Promise.reject(new Error(`HTTP ${response.status}`)))
-      .then((contents) => !cancelled && setText(contents))
-      .catch((reason) => !cancelled && setError(String(reason?.message ?? reason)));
-    return () => { cancelled = true; };
-  }, [url, needsText]);
-
   if (!url) return <div className="artifact-preview-status">Preview unavailable while disconnected.</div>;
 
   if (kind === "image") {
@@ -484,13 +526,11 @@ export function ArtifactPreview({
     return <HtmlPreview url={url} title={`Preview of ${artifact.name}`} className="artifact-preview-html" />;
   }
 
-  if (needsText) {
-    if (error) return <div className="artifact-preview-status is-error">{error}</div>;
-    if (text == null) return <div className="artifact-preview-status">Loading preview…</div>;
-    if (kind === "markdown") {
-      return <div className={`artifact-preview-markdown mode-${mode}`}><Markdown text={text} /></div>;
-    }
-    return <pre className={`artifact-preview-text mode-${mode}`}>{text}</pre>;
+  if (kind === "html" && artifact.sizeBytes > INLINE_BYTES) {
+    return <DocumentPlaceholder artifact={artifact} kind={kind} />;
+  }
+  if (kind === "markdown" || kind === "html" || kind === "text") {
+    return <TextPreview key={`${mode}:${url}`} url={url} mode={mode} markdown={kind === "markdown"} />;
   }
 
   return <DocumentPlaceholder artifact={artifact} kind={kind} />;
