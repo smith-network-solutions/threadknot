@@ -73,11 +73,20 @@ download-and-run answer for every distro without a native bundle.
 
 ### You also need an agent CLI
 
-Threadknot drives the coding agents you already have — it does not replace them
-and it never handles their auth. Install at least one and **log in before first
-launch**: `claude`, `codex`, or `kimi`. Each runs against your own subscription,
-so everyone uses their own account. An agent you are not logged into simply
-shows as unavailable in the composer; nothing else breaks.
+For Claude, Codex or Kimi subscriptions, install the matching CLI (`claude`,
+`codex` or `kimi`) and sign in through that CLI before first launch. For
+OpenUncensored, follow the steps below.
+
+### Use OpenUncensored
+
+Install the `claude` CLI. In **Settings → Agents → Claudex profiles → Add**,
+select **OpenUncensored**, enter your OpenUncensored API key and create the
+profile. In a new chat, choose **Claudex → OpenUncensored · DeepSeek V4.1 Flash**.
+
+The preset uses [OpenUncensored’s Messages API](https://openuncensored.com/docs)
+directly. OpenUncensored receives the conversation and tool results and bills
+your API key. Threadknot stores the key in the local profile on the machine
+running the agent. You can replace it by editing the profile.
 
 ### First run
 

@@ -2795,11 +2795,21 @@ const CLAUDEX_PRESET: ClaudexProfileInput = {
   sidecar: { command: "claude-code-proxy", args: ["serve"] },
 };
 
+const OPENUNCENSORED_MODEL = "deepseek-v4.1-flash-1214-uncensored";
+const OPENUNCENSORED_PRESET: ClaudexProfileInput = {
+  name: "OpenUncensored · DeepSeek V4.1 Flash",
+  baseUrl: "https://api.openuncensored.com",
+  model: OPENUNCENSORED_MODEL,
+  smallModel: OPENUNCENSORED_MODEL,
+  contextWindow: 1_000_000,
+};
+
 /** Claudex profiles: the Claude Code harness on a non-Anthropic model. */
 function ClaudexProfiles() {
   const { actions } = useStore();
   const [profiles, setProfiles] = useState<ClaudexProfileInfo[] | null>(null);
   const [editing, setEditing] = useState<ClaudexProfileInfo | "new" | null>(null);
+  const [preset, setPreset] = useState("bridge");
 
   useEffect(() => {
     let cancelled = false;
@@ -2829,9 +2839,8 @@ function ClaudexProfiles() {
         </button>
       </div>
       <div className="settings-value dim claudex-note">
-        Claude Code's harness driven by another model over an Anthropic-compatible
-        bridge. Usage bills to whatever the bridge is signed into — not your Claude
-        plan.
+        Use Claude Code with another provider through its Messages API or a
+        local bridge. The selected provider bills for usage.
       </div>
       {(profiles ?? []).map((p) => (
         <ClaudexProfileRow
@@ -2852,20 +2861,35 @@ function ClaudexProfiles() {
       ))}
       {profiles !== null && profiles.length === 0 && editing !== "new" && (
         <div className="settings-value dim">
-          none yet — add one pointed at a local bridge (e.g. claude-code-proxy)
+          none yet — add a provider or local bridge
         </div>
       )}
       {editing === "new" && (
-        <ClaudexProfileForm
-          initial={CLAUDEX_PRESET}
-          hasAuthToken={false}
-          submitLabel="create profile"
-          onSubmit={(input) => actions.addClaudexProfile(input)}
-          onSaved={(saved) => {
-            setProfiles([...(profiles ?? []), saved]);
-            setEditing(null);
-          }}
-        />
+        <>
+          <label className="settings-row">
+            <span className="settings-label">preset</span>
+            <select
+              className="settings-select"
+              value={preset}
+              onChange={(e) => setPreset(e.target.value)}
+            >
+              <option value="bridge">Codex bridge / custom</option>
+              <option value="openuncensored">OpenUncensored</option>
+            </select>
+          </label>
+          {/* Remount on switch so a key never follows a different preset. */}
+          <ClaudexProfileForm
+            key={preset}
+            initial={preset === "openuncensored" ? OPENUNCENSORED_PRESET : CLAUDEX_PRESET}
+            hasAuthToken={false}
+            submitLabel="create profile"
+            onSubmit={(input) => actions.addClaudexProfile(input)}
+            onSaved={(saved) => {
+              setProfiles([...(profiles ?? []), saved]);
+              setEditing(null);
+            }}
+          />
+        </>
       )}
     </div>
   );
@@ -2992,8 +3016,13 @@ function ClaudexProfileForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const openUncensored = initial.baseUrl === OPENUNCENSORED_PRESET.baseUrl;
+  const authToken = openUncensored ? token.trim() : token;
+  const needsKey = openUncensored && !hasAuthToken && !authToken;
+  const canSave = !busy && !!name.trim() && !!baseUrl.trim() && !!model.trim() && !needsKey;
+
   async function save() {
-    if (busy || !name.trim() || !baseUrl.trim() || !model.trim()) return;
+    if (!canSave) return;
     setBusy(true);
     setError(null);
     try {
@@ -3012,7 +3041,7 @@ function ClaudexProfileForm({
           .filter(Boolean),
         defaultEffort: defaultEffort.trim(),
         // Blank means "leave the stored token alone" — the field is write-only.
-        ...(token ? { authToken: token } : {}),
+        ...(authToken ? { authToken } : {}),
         sidecar: useSidecar
           ? {
               command: sidecarCommand.trim(),
@@ -3035,8 +3064,9 @@ function ClaudexProfileForm({
         <input value={name} onChange={(e) => setName(e.target.value)} autoFocus />
       </label>
       <label className="claudex-field">
-        <span>bridge URL</span>
+        <span>base URL</span>
         <input
+          readOnly={openUncensored}
           value={baseUrl}
           onChange={(e) => setBaseUrl(e.target.value)}
           placeholder="http://127.0.0.1:18765"
@@ -3068,59 +3098,63 @@ function ClaudexProfileForm({
         />
       </label>
       <label className="claudex-field">
-        <span>efforts</span>
-        <input
-          value={efforts}
-          onChange={(e) => setEfforts(e.target.value)}
-          placeholder="low, medium, high"
-        />
-      </label>
-      <label className="claudex-field">
-        <span>default effort</span>
-        <input value={defaultEffort} onChange={(e) => setDefaultEffort(e.target.value)} />
-      </label>
-      <label className="claudex-field">
-        <span>auth token</span>
+        <span>{openUncensored ? "API key" : "auth token"}</span>
         <input
           type="password"
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          placeholder={hasAuthToken ? "stored — type to replace" : "usually not needed"}
+          placeholder={hasAuthToken ? "stored — type to replace" : openUncensored ? "OpenUncensored API key" : "usually not needed"}
         />
       </label>
-      <label className="claudex-field claudex-check">
-        <input
-          type="checkbox"
-          checked={useSidecar}
-          onChange={(e) => setUseSidecar(e.target.checked)}
-        />
-        <span>threadknot starts the bridge (loopback URLs only)</span>
-      </label>
-      {useSidecar && (
+      {!openUncensored && (
         <>
           <label className="claudex-field">
-            <span>command</span>
+            <span>efforts</span>
             <input
-              value={sidecarCommand}
-              onChange={(e) => setSidecarCommand(e.target.value)}
-              placeholder="claude-code-proxy"
+              value={efforts}
+              onChange={(e) => setEfforts(e.target.value)}
+              placeholder="low, medium, high"
             />
           </label>
           <label className="claudex-field">
-            <span>arguments</span>
-            <input
-              value={sidecarArgs}
-              onChange={(e) => setSidecarArgs(e.target.value)}
-              placeholder="serve"
-            />
+            <span>default effort</span>
+            <input value={defaultEffort} onChange={(e) => setDefaultEffort(e.target.value)} />
           </label>
+          <label className="claudex-field claudex-check">
+            <input
+              type="checkbox"
+              checked={useSidecar}
+              onChange={(e) => setUseSidecar(e.target.checked)}
+            />
+            <span>threadknot starts the bridge (loopback URLs only)</span>
+          </label>
+          {useSidecar && (
+            <>
+              <label className="claudex-field">
+                <span>command</span>
+                <input
+                  value={sidecarCommand}
+                  onChange={(e) => setSidecarCommand(e.target.value)}
+                  placeholder="claude-code-proxy"
+                />
+              </label>
+              <label className="claudex-field">
+                <span>arguments</span>
+                <input
+                  value={sidecarArgs}
+                  onChange={(e) => setSidecarArgs(e.target.value)}
+                  placeholder="serve"
+                />
+              </label>
+            </>
+          )}
         </>
       )}
       {error && <div className="settings-value notify-failed">{error}</div>}
       <button
         type="button"
         className="settings-toggle"
-        disabled={busy || !name.trim() || !baseUrl.trim() || !model.trim()}
+        disabled={!canSave}
         onClick={() => void save()}
       >
         {busy ? "saving…" : submitLabel}

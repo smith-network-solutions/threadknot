@@ -150,6 +150,14 @@ impl ClaudexProfile {
             // Bridges stream; the non-streaming retry path usually 404s.
             ("CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK".into(), "1".into()),
         ];
+        // OpenUncensored accepts Messages requests but not Claude model IDs.
+        // Map the CLI's background and subagent aliases to the profile's models.
+        if self.base_url == "https://api.openuncensored.com" {
+            let small = self.small_model.as_ref().unwrap_or(&self.model);
+            env.push(("ANTHROPIC_DEFAULT_HAIKU_MODEL".into(), small.clone()));
+            env.push(("ANTHROPIC_DEFAULT_SONNET_MODEL".into(), self.model.clone()));
+            env.push(("ANTHROPIC_DEFAULT_OPUS_MODEL".into(), self.model.clone()));
+        }
         if let Some(small) = &self.small_model {
             env.push(("ANTHROPIC_SMALL_FAST_MODEL".into(), small.clone()));
         }
@@ -199,6 +207,7 @@ pub struct ClaudexRegistry {
 impl ClaudexRegistry {
     pub fn open(dir: &Path) -> Result<Self> {
         let path = dir.join("claudex.json");
+        crate::store::restrict_file(&path);
         let profiles = if path.exists() {
             let file: ClaudexFile = serde_json::from_str(&std::fs::read_to_string(&path)?)
                 .context("parse claudex.json")?;
@@ -222,7 +231,8 @@ impl ClaudexRegistry {
             profiles: profiles.to_vec(),
         };
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&file)?)?;
+        crate::store::restrict_file(&tmp);
+        crate::store::write_private(&tmp, &serde_json::to_string_pretty(&file)?)?;
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
@@ -670,6 +680,31 @@ mod tests {
         reloaded.remove(&p.id).unwrap();
         assert!(!home.exists());
         assert!(reloaded.remove(&p.id).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn openuncensored_maps_claude_aliases_and_keeps_the_key_private() {
+        let dir = temp_dir("openuncensored");
+        let reg = ClaudexRegistry::open(&dir).unwrap();
+        let mut add = input("OpenUncensored", "https://api.openuncensored.com/v1/");
+        add.model = Some("deepseek".into());
+        add.small_model = Some("small".into());
+        add.auth_token = Some("test-token".into());
+        let p = reg.add(add).unwrap();
+        let env: HashMap<_, _> = p.env(&dir).into_iter().collect();
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "https://api.openuncensored.com");
+        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "small");
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "deepseek");
+        assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "deepseek");
+        assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "test-token");
+        assert!(!p.public().to_string().contains("test-token"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&reg.path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
